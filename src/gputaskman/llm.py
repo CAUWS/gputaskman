@@ -268,6 +268,8 @@ def _get(url: str, timeout: float = 0.5, key: str | None = None):
         return None
     try:
         return json.loads(body)
+    except RecursionError:  # nested too deeply for Python's JSON parser
+        return None
     except ValueError:
         return body.decode("utf-8", "replace")
 
@@ -603,7 +605,7 @@ METRICS_IDLE_SAFE_BUILD = 10519  # first llama.cpp build where GET /metrics does
 
 def _llama_build(props: dict) -> int | None:
     """llama.cpp build number from /props build_info ("b12633-abc1234"), or None."""
-    match = re.match(r"b(\d+)-", str(props.get("build_info") or ""))
+    match = re.match(r"b(\d+)-", _runtime_text(props.get("build_info")) or "")
     return int(match.group(1)) if match else None
 
 
