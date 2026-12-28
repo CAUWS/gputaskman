@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import fnmatch
+import glob
 import os
 import re
 import stat
 import sys
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -717,6 +720,24 @@ def _create_time(pid: int) -> float:
         return psutil.Process(pid).create_time()
     except (psutil.Error, OSError):
         return 0.0
+
+
+def unix_sockets(pid: int) -> list[str]:
+    """Addresses of the Unix sockets a process has open, by llama-server's rule that their names end in .sock.
+    Read from the process's own /proc entries, since it can be in a container. Linux only."""
+    if sys.platform != "linux":
+        return []
+    try:
+        with open(f"/proc/{pid}/net/unix", encoding="utf-8", errors="replace") as f:
+            named = re.findall(r" (\d+) (/[^\x00-\x1f\x7f-\x9f]*\.sock)$", f.read(), re.MULTILINE)
+    except OSError:
+        return []
+    held = set()
+    for fd in glob.glob(f"/proc/{pid}/fd/*") if named else ():
+        with contextlib.suppress(OSError):  # closed meanwhile
+            held.add(os.readlink(fd))
+    paths = {path for inode, path in named if f"socket:[{inode}]" in held}
+    return ["unix://" + urllib.parse.quote(f"/proc/{pid}/root{path}", safe="") for path in sorted(paths)]
 
 
 class ProcInspector:

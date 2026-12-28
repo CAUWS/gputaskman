@@ -14,13 +14,16 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import hashlib
+import http.client
 import json
 import math
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -222,8 +225,31 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path: str, **kwargs) -> None:
+        super().__init__("localhost", **kwargs)
+        self.path = path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+        pid = self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED)  # the first int of struct ucred
+        if not self.path.startswith(f"/proc/{pid}/"):
+            raise ConnectionRefusedError("another process has taken over this path")
+
+
+class _UnixHandler(urllib.request.AbstractHTTPHandler):
+    """unix://<percent-encoded path from unix_sockets()>/<request path>"""
+
+    unix_response = urllib.request.HTTPErrorProcessor.http_response  # raise on error statuses, as for http
+
+    def unix_open(self, req):
+        return self.do_open(_UnixConnection, req)
+
+
 # Stay on the selected listener, with or without credentials.
-_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, _UnixHandler)
 
 
 UNAUTHORIZED = object()  # _get result for HTTP 401: the server wants a key
@@ -235,7 +261,7 @@ def api_key(cmd: list[str]) -> str | None:
     `--api-key` may list several comma-separated keys; any of them works. `--api-key-file` is not read: its path
     comes from another process's command line, and opening it would read a file on that process's behalf. A key
     set only through the LLAMA_API_KEY environment variable can't be seen from outside the process.
-    The key is only sent back to that process's own localhost port and is never stored or shown.
+    The key is only sent back to that process's own localhost port or socket and is never stored or shown.
     """
     for i, arg in enumerate(cmd):
         key, val = arg, None
@@ -623,9 +649,11 @@ def _llama_build(props: dict) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def probe_server(port: int, prev: ServerInfo | None = None, key: str | None = None,
+def probe_server(port: int | str, prev: ServerInfo | None = None, key: str | None = None,
                  kind: str | None = None, sleep_idle: bool = False) -> ServerInfo | None:
     """Read-only GETs. Never calls inference, load or download endpoints.
+
+    port: a localhost port, or an address from unix_sockets().
 
     Returns UNAUTHORIZED when the port answers 401 and no key (or a wrong one) was sent. Probing stops there,
     so a locked server logs one rejected request per probe instead of one per endpoint.
@@ -633,7 +661,7 @@ def probe_server(port: int, prev: ServerInfo | None = None, key: str | None = No
     sleep_idle: the server's command line enables --sleep-idle-seconds. llama-server counts every /slots
     request as activity, so polling it would keep the model loaded forever; /slots is then never sent.
     """
-    base = f"http://127.0.0.1:{port}"
+    base = port if isinstance(port, str) else f"http://127.0.0.1:{port}"
     if kind == "foundry-local":
         response = _get(base + "/models/loaded")
         if response is UNAUTHORIZED:
@@ -655,7 +683,7 @@ def probe_server(port: int, prev: ServerInfo | None = None, key: str | None = No
     if props is UNAUTHORIZED:
         return UNAUTHORIZED
     if isinstance(props, dict) and ("default_generation_settings" in props or "model_path" in props):
-        s = ServerInfo("llama-server", base, model_path=_runtime_text(props.get("model_path")))
+        s = ServerInfo("llama-server", urllib.parse.unquote(base), model_path=_runtime_text(props.get("model_path")))
         dgs = props.get("default_generation_settings")
         dgs = dgs if isinstance(dgs, dict) else {}
         s.n_ctx = _runtime_int(dgs.get("n_ctx"))
@@ -721,14 +749,14 @@ class ServerProber:
         self._cache: dict[tuple, tuple[float, ServerInfo | None]] = {}
         self._last: dict[tuple, ServerInfo] = {}
         self._locked: set[tuple] = set()
-        self.locked: set[int] = set()  # ports whose last probe was refused with 401
+        self.locked: set[int | str] = set()  # ports whose last probe was refused with 401
 
     @staticmethod
-    def _identity(port: int, key: str | None, kind: str | None, origin: object) -> tuple:
+    def _identity(port: int | str, key: str | None, kind: str | None, origin: object) -> tuple:
         # Never retain the key itself; authenticated own-port results cannot satisfy a parent probe.
         return port, kind, origin, hashlib.sha256(key.encode()).digest() if key else None
 
-    def get(self, ports: list[int], key: str | None = None, *, kind: str | None = None,
+    def get(self, ports: list[int | str], key: str | None = None, *, kind: str | None = None,
             origin: object = "process", sleep_idle: bool = False) -> ServerInfo | None:
         now = time.time()
         for port in ports:
@@ -752,8 +780,8 @@ class ServerProber:
                 return info
         return None
 
-    def locked_port(self, ports: list[int], key: str | None = None, *, kind: str | None = None,
-                    origin: object = "process") -> int | None:
+    def locked_port(self, ports: list[int | str], key: str | None = None, *, kind: str | None = None,
+                    origin: object = "process") -> int | str | None:
         """First of these ports whose last probe was refused for a missing or wrong API key."""
         return next((p for p in ports if self._identity(p, key, kind, origin) in self._locked), None)
 
@@ -1297,6 +1325,8 @@ def _merge_api(files: list[MappedModel], server: ServerInfo | None, host: Server
     # A sleeping server still reports its model_path, but has unloaded the model: that is not residency evidence.
     path = target_path(pid, server.model_path) if server and server.kind == "llama-server" and server.model_path \
         and not server.sleeping else None
+    if path and server.url.startswith("unix:") and file_key(f"/proc/{pid}/root{path}") != file_key(path):
+        path = None  # the server is in a container, where this path is another file than here
     if path:
         key = file_key(path)
         hit = next((f for f in files if file_key(f.path) == key), None)

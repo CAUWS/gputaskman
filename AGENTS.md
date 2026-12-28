@@ -37,8 +37,8 @@ these rules:
    exactly the same bytes (near-equal is not enough). `?` is a heuristic owner. Caches, such as WSL
    foreign-context sizes in `~/.cache/gputaskman/`, only rank candidates and never prove ownership.
 6. **Look, don't touch.** Never read another process's memory, dump weights, launch runtimes, send
-   inference requests, or send telemetry. Local API probes are `GET` requests to ports the process
-   already listens on.
+   inference requests, or send telemetry. Local API probes are `GET` requests to ports or Unix sockets the
+   process already listens on.
 7. **Stay cheap.** Never call `psutil.open_files()` (it takes seconds per process). Memory-map scans
    are bounded by `Collector.SCAN_BUDGET` (150 ms per refresh) and cached per process; GGUF headers
    and store manifests are cached. If you add a probe, measure its cost and add it to the
@@ -89,7 +89,7 @@ identify everything immediately; the TUI spreads scans across refreshes.
 |---|---|---|
 | Detect a new runtime | `procinfo.py` | DLL or shared-object names; detection is not proof of GPU work |
 | Name models from a new store | `stores.py` | Friendly names only, never evidence |
-| Probe a new local server API | `llm.py` `ServerProber` | GET only, short timeouts, the process's own ports |
+| Probe a new local server API | `llm.py` `ServerProber` | GET only, short timeouts, the process's own ports or Unix sockets |
 | Support an app that reads and closes its model | `handy.py` as the template | Read-only settings plus a bounded, mtime-cached log tail; never read transcription content. Generalize into data-driven adapters once a second app needs one |
 | Add a GPU vendor or backend | `dxgi.py`, `collector.py`, a new module | Pair devices by LUID or PCI bus ID, never by name or index; load vendor DLLs by absolute system path |
 | Add a column or JSON field | `report.py` and `app.py` | Follow the null rules above; update the [deep dive](DEEP-DIVE.md) tables. If it is a measured byte count, consider adding it to `diff.py` `MEASURED` |

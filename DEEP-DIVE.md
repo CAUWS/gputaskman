@@ -1644,6 +1644,7 @@ Identification is designed to stay cheap. Unless specified, timings are from one
 | Model-path argument fallback | 0.14 ms median / 0.20 ms max for 256 non-model arguments; 5.51 / 6.58 ms for 16 local GGUF paths; 0.18 / 0.62 ms for 16 missing paths (30 warm reads, Windows 11 build 26340, x64, Python 3.13.17; synthetic files, no GPU workload). First 16-file call: 7.74 ms | Same cached scan cadence as memory maps; at most 256 tokens and 16 candidate paths, no directory walk or full GGUF headers. Counts bound work, not synchronous filesystem latency; other platforms and network filesystems unmeasured |
 | GGUF header, model-store manifests | ms, cached. A split model's parts are joined once per refresh from cached headers, and the joined model is cached until a part changes: `build_view` takes 0.30-0.39 ms (median) with 2 parts and 2.4-2.8 ms with 16 parts, all mapped (synthetic files, three series of 200 runs; Windows 11, Python 3.13) | Once per file / every 60 s |
 | Local API probes | ms, local only | llama-server `/v1/models` only when its model path changes |
+| Unix socket lookup on Linux (`/proc/<pid>/net/unix` and the process's fds) | 0.09 ms median, 0.63 ms max in 200 runs for a container with 2 sockets; 0.75 / 1.32 ms for a desktop process that sees 1,756; 1.92 / 6.06 ms with 1,000 more open files (Debian forky/sid) | Every refresh, only for a likely LLM process without a port |
 | vLLM `/v1/models` | 1.32 ms median, 21.36 ms max in 30 loopback fixture GETs; cached lookup ~0.0004 ms (Windows 11 build 28000, ARM64; no vLLM runtime/GPU workload) | One GET, 0.5 s timeout and 4 MiB response cap; success cached 3 s, misses/401 cached 30 s. No redirects; actual Linux/vLLM latency unmeasured |
 | vLLM `/metrics` gauges and token counters | Whole probe (`/v1/models` + `/metrics` + both parses) 1.80 ms median, 1.92 ms max in 30 loopback runs; `/metrics` GET alone 0.48 ms median; on a constructed 49 KB, 511-line exposition (all counters, 16 histograms), the gauge parse is 0.41 ms and the token-counter parse 0.40 ms median (Fedora Linux 45, i7-10850H, Python 3.13.18; no vLLM runtime/GPU workload) | One extra keyless GET inside the same cached probe, only after `/v1/models` succeeds; same timeout, cap, no redirects. Token rates add no request. Real vLLM payload size and latency unmeasured |
 | User-supplied vLLM endpoint | 0.50 ms median, 7.07 ms max over 30 fresh loopback fixture samples (macOS arm64, Python 3.13.18; no vLLM runtime/GPU workload) | Opt-in, per mapping. Checks process identity, then up to two keyless GETs with 0.5 s timeout each. Successful readings cached for 3 s and unavailable endpoints for 30 s; the process is still checked on cache hits |
@@ -1687,8 +1688,14 @@ absent, disabled, or authenticated; other evidence is still useful. Probes never
 even without an API key. The collector does not launch `ollama`, `lms`, or send an inference request.
 Throughput may update only after a request completes.
 
+On Linux, a llama-server that listens on a Unix socket instead of a port (`--host /path/name.sock`) gets the
+same requests there, also when it runs in a container and the monitor on the host. This needs the same user as
+the server, or `sudo`, and an absolute path of at most about 90 bytes. In a container, the path must not go
+through an absolute symlink: use `/run/llm.sock`, not `/var/run/llm.sock`. Checked live with llama.cpp b13235
+in a Docker container with `--network none` (Debian forky/sid, RTX 3070, driver 620.70.10).
+
 If llama-server was started with `--api-key`, the probe sends that key as a bearer token only to that
-server's own port. The key is never stored, printed, or written to JSON, and the inspector shows it
+server's own port or socket. The key is never stored, printed, or written to JSON, and the inspector shows it
 as `***`. A key in `--api-key-file` or `LLAMA_API_KEY` is not used:
 gputaskman does not open a path taken from another process's command line, and an environment variable
 can't be seen from outside the process. In that case the probe stops at the first 401, so the server logs
