@@ -1373,9 +1373,18 @@ Playback starts paused on the first snapshot.
 | Right / Left | Next / previous snapshot |
 | Home / End | First / last snapshot |
 | `p` | Peak GPU memory: jump to that frame in this run and pause |
+| `b` | Pin the current frame as the baseline; press again to replace it |
+| `d` | Toggle between normal replay and the comparison with the baseline |
+| `c` | Clear the baseline and return to normal replay |
 | `+` / `-` | Faster / slower: 0.5×, 1×, 2×, 4× (starts at 1×) |
 | `r` | Restart from the first snapshot and play |
 | `q` | Quit |
+
+To compare a VRAM spike with an earlier frame, run `uv run --locked gtm replay spike.jsonl`, move to a frame before the spike, and press `b` → `p` → `d`. This pins that frame, jumps to the peak, and shows the comparison. If a worker grew from 1 GiB to 5 GiB, it shows +4.00 GB, while a steady 9 GiB process shows no change. Press Right to see whether the worker released memory afterward. Every step compares the current frame with the same baseline, including when you move to a frame before the baseline.
+
+The change is the current measured value minus the baseline value: a positive change means memory increased, and a negative change means it decreased. Processes are paired as in `diff`, and comparable rows are ordered by the largest absolute measured VRAM change. The `Match` column shows how each process was paired. The baseline lasts until you replace it, clear it, or exit replay, including across a restart with `r`. Pinning, toggling, and clearing do not move the playhead or change whether replay is playing.
+
+A change is `N/A` when either frame lacks a measured reading for that process or device. A process listed in only one frame is marked `new` or `gone`, and its missing side shows `not listed`. This also applies to a reused PID or an ambiguous match between processes. A measured zero shows `0 MB`. Inferred memory, compressed graphics, model estimates, and runtime reports are not used for these measured VRAM changes. The comparison uses the same adapter checks and warnings as `diff`. If two frames cannot be compared, the view shows the reason and recovers when you move to a compatible frame.
 
 The file is JSON Lines: each line is one `--json` snapshot, and `taken` is the sample time in Unix seconds. The screen shows that Unix time and, beside it, the same instant on this computer. When every snapshot has a finite `taken` and those times increase, play waits the recorded gap divided by the speed. The file does not store `--interval`. If a timestamp is missing or the times do not increase, play waits one second per snapshot at 1× and the screen says that interval is not recorded time. Play pauses on the last snapshot and does not loop. A long gap in `taken` (a recording that was stopped and later appended) is waited out; the arrow keys skip it.
 
