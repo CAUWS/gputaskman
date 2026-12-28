@@ -2648,6 +2648,18 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(server.models, [])
         self.assertEqual((server.slots_total, server.slots_busy, server.requests_running), (None, None, None))
 
+    def test_deeply_nested_json_reply_does_not_stop_probe(self):
+        # raised by hand: the real depth limit varies with Python version and stack size
+        with (patch("gputaskman.llm._opener.open") as opened,
+              patch("gputaskman.llm.json.loads", side_effect=RecursionError)):
+            reply = opened.return_value.__enter__.return_value
+            reply.status, reply.read.return_value = 200, b"[[]]"
+            self.assertIsNone(_get("http://127.0.0.1:8080/props"))
+        nested = Mock()  # can be shallow enough to parse, but too deep for str()
+        nested.__str__ = Mock(side_effect=RecursionError)
+        with patch("gputaskman.llm._get", side_effect=[{"model_path": None, "build_info": nested}, {}, None, None]):
+            self.assertEqual(probe_server(8080).kind, "llama-server")
+
     def test_llama_server_slots_require_complete_boolean_statuses(self):
         props = {"model_path": None, "total_slots": 8}
         cases = (
