@@ -158,6 +158,27 @@ class CliTests(unittest.TestCase):
                     main()
                 collector.return_value.close.assert_called_once()
 
+    def test_piped_text_output_survives_names_the_code_page_cannot_hold(self):
+        # On Windows a pipe or a file gets the ANSI code page, which can't hold every process name or path.
+        snap = snapshot()
+        snap.procs[1].name = "\u5fae\u4fe1.exe"
+        with tempfile.TemporaryDirectory() as folder:
+            paths = [os.path.join(folder, name) for name in ("before.json", "after.json")]
+            for path, procs in zip(paths, ([], snap.procs)):
+                with open(path, "w", encoding="utf-8") as file:
+                    json.dump(to_dict(dataclasses.replace(snap, procs=procs)), file)
+            for args in (["--once", "--no-system"], ["diff", *paths]):
+                raw = io.BytesIO()
+                output = io.TextIOWrapper(raw, encoding="cp1252")
+                with self.subTest(command=args[0]), patch("sys.argv", ["gputaskman", *args]), \
+                        patch("gputaskman.cli.time.sleep"), patch("gputaskman.collector.Collector") as collector, \
+                        contextlib.redirect_stdout(output):
+                    collector.return_value.sample.return_value = snap
+                    main()
+                    output.flush()
+                    self.assertIn(rb"\u5fae\u4fe1.exe", raw.getvalue())
+                    self.assertIn(b"llama-server.exe", raw.getvalue())
+
     def test_out_of_range_gpu_is_rejected(self):
         adapter = Adapter(1, "NVIDIA GPU", 0x10DE, 16 * GiB, 0, False)
         output = io.StringIO()
