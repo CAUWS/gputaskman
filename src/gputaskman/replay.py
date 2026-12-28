@@ -283,12 +283,16 @@ class BaselineComparison:
             return None
         if self._cached is not None and self._cached_index == self.playback.index:
             return self._cached
-        before = self._baseline if self._baseline is not None else self.recording.snapshot(self.index)
-        if current is None:
-            current = before if self.index == self.playback.index else self.recording.snapshot(self.playback.index)
-        for index, snapshot in ((self.index, before), (self.playback.index, current)):
-            if not isinstance(snapshot, dict) or not isinstance(snapshot.get("processes"), list):
-                raise ValueError(f"snapshot {index + 1} is not a gputaskman --json snapshot")
+        try:
+            before = self._baseline if self._baseline is not None else self.recording.snapshot(self.index)
+            if current is None:
+                current = before if self.index == self.playback.index else self.recording.snapshot(self.playback.index)
+            for index, snapshot in ((self.index, before), (self.playback.index, current)):
+                if not isinstance(snapshot, dict) or not isinstance(snapshot.get("processes"), list):
+                    raise ValueError(f"snapshot {index + 1} is not a gputaskman --json snapshot")
+        except (OSError, ValueError, RecursionError):
+            self._read_failed = True
+            raise
         self._baseline = before
         result = diff.diff(before, current)
         result["processes"].sort(key=_absolute_measured_change)
@@ -593,17 +597,24 @@ class ReplayApp(App):
         finally:
             self._drawing = False
 
-    def _refresh_comparison(self) -> None:
+    def _refresh_comparison(self, *, rearm: bool = True) -> None:
         baseline = self.baseline.index
         if baseline is None:
             return
+        self.baseline._read_failed = False
         try:
-            snapshot = self.recording.snapshot(self.playback.index)
+            try:
+                snapshot = self.recording.snapshot(self.playback.index)
+            except (OSError, ValueError, RecursionError):
+                self.baseline._read_failed = True
+                raise
             result = self.baseline.compare(current=snapshot)
             rows = comparison_rows(result)
             text = describe_comparison(self.recording, self.playback, baseline, result, notice=self._notice,
                                        before=self.baseline._baseline, current=snapshot)
         except (OSError, ValueError, RecursionError) as error:
+            if self.baseline._read_failed and rearm:
+                self.playback.playing = False
             rows = []
             text = describe_comparison(self.recording, self.playback, baseline, None, notice=self._notice,
                                        error=str(error) or type(error).__name__)
@@ -612,7 +623,7 @@ class ReplayApp(App):
 
     def _refresh_view(self, *, rearm: bool = True) -> None:
         if self.baseline.active:
-            self._refresh_comparison()
+            self._refresh_comparison(rearm=rearm)
             if rearm:
                 self._arm()
             return

@@ -941,6 +941,65 @@ class ComparisonUiTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Current 3:", text)
             self.assertNotIn("[red]", text)
 
+    async def test_comparison_pauses_on_unreadable_frame_and_recovers_when_stepping(self):
+        frames = [
+            self.frame(2.0, 11, 1),
+            self.frame(102.0, 15, 5),
+            self.frame(202.0, 12, 2, gpu="Other GPU"),
+            self.frame(302.0, 12, 2),
+            self.frame(402.0, 12, 2),
+        ]
+        for failed in (0, 1):
+            with self.subTest(failed=failed):
+                app = self.app(frames)
+                async with app.run_test(size=(120, 45)) as pilot:
+                    await pilot.pause()
+                    await self.press(pilot, "b", "space")
+                    original = app.recording.snapshot
+
+                    def fail(index):
+                        if index == failed:
+                            raise OSError("read failed")
+                        return original(index)
+
+                    with patch.object(app.recording, "snapshot", side_effect=fail):
+                        await self.press(pilot, "d")
+                        self.assertTrue(app.playback.playing)
+                        app._tick()
+                        await pilot.pause()
+                        self.assertEqual(app.playback.index, 1)
+                        self.assertFalse(app.playback.playing)
+                        self.assertIsNone(app._timer)
+                        self.assertIn("Status: PAUSED", self.text(app))
+                        self.assertIn("Cannot compare snapshots 1 and 2: read failed", self.text(app))
+                        self.assertEqual(self.rows(app), [])
+
+                    await self.press(pilot, "right")
+                    self.assertIn("Cannot compare snapshots 1 and 3:", self.text(app))
+                    self.assertEqual(self.rows(app), [])
+                    await self.press(pilot, "right")
+                    self.assertEqual(self.rows(app)[0][-1], "+1.00 GB")
+                    self.assertEqual(app.baseline.index, 0)
+
+    async def test_comparison_keeps_playing_across_incompatible_frame(self):
+        app = self.app([
+            self.frame(2.0, 11, 1),
+            self.frame(102.0, 15, 5, gpu="Other GPU"),
+            self.frame(202.0, 12, 2),
+            self.frame(302.0, 12, 2),
+        ])
+        async with app.run_test(size=(120, 45)) as pilot:
+            await pilot.pause()
+            await self.press(pilot, "b", "space", "d")
+            app._tick()
+            await pilot.pause()
+            self.assertTrue(app.playback.playing)
+            self.assertIn("Cannot compare snapshots 1 and 2:", self.text(app))
+            app._tick()
+            await pilot.pause()
+            self.assertTrue(app.playback.playing)
+            self.assertEqual(self.rows(app)[0][-1], "+1.00 GB")
+
     async def test_pin_peak_compare_step_repin_and_clear(self):
         app = self.app()
         async with app.run_test(size=(120, 45)) as pilot:
