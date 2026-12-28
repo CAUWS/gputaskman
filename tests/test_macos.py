@@ -524,6 +524,17 @@ class CountersTests(unittest.TestCase):
         procs, _ = self.sample(c, accel(), [client(1, "a", 21 * 10**9, cid=7)], now=4.0)
         self.assertAlmostEqual(procs[macos.ADAPTER_KEY][1].gpu_pct, 100.0)
 
+    def test_malformed_gpu_time_is_unknown_and_restarts_the_baseline(self):
+        c, _ = self.counters({}, {1: ME})
+        self.sample(c, accel(), [client(1, "a", 5 * 10**9, cid=7)], now=1.0)
+        for bad in (None, "bad", float("nan")):
+            procs, _ = self.sample(c, accel(), [client(1, "a", bad, cid=7)], now=2.0)
+            self.assertNotIn("engine", procs[macos.ADAPTER_KEY][1].available)  # unknown, not a measured 0%
+        procs, _ = self.sample(c, accel(), [client(1, "a", 20 * 10**9, cid=7)], now=3.0)
+        self.assertNotIn("engine", procs[macos.ADAPTER_KEY][1].available)  # fresh baseline, no lifetime spike
+        procs, _ = self.sample(c, accel(), [client(1, "a", 20 * 10**9, cid=7)], now=4.0)
+        self.assertEqual(procs[macos.ADAPTER_KEY][1].gpu_pct, 0.0)
+
     def test_root_measures_every_process(self):
         c, poller = self.counters({}, {167: ROOT, 486: ME}, root=True)
         self.sample(c, accel(), [client(167, "WindowServer", 0, cid=1), client(486, "wezterm-gui", 0, cid=2)], now=1.0)

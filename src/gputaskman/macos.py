@@ -189,21 +189,41 @@ def parse_accelerator(entries: list | None, parents: dict[int, dict] | None = No
     return None
 
 
-def parse_clients(entries: list | None) -> dict[int, dict[int, int]]:
+def _gpu_ns(raw) -> int | None:
+    """A valid accumulated GPU time, or None when it is malformed (unknown, not 0)."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if isinstance(raw, float) and not math.isfinite(raw):
+        return None
+    return int(raw) if raw >= 0 else None
+
+
+def parse_clients(entries: list | None) -> dict[int, dict[int, int | None]]:
     """{pid: {client id: accumulated GPU ns}}. Rates are taken per client: a closed client takes its
-    accumulated time with it, so per-process sums would drop and hide real work."""
-    out: dict[int, dict[int, int]] = defaultdict(dict)
+    accumulated time with it, so per-process sums would drop and hide real work. A malformed time is
+    None, so that process's GPU activity is unknown for the sample."""
+    out: dict[int, dict[int, int | None]] = defaultdict(dict)
     for i, e in enumerate(entries or []):
+        if not isinstance(e, dict):
+            continue
         m = _CREATOR.match(str(e.get("IOUserClientCreator", "")))
         if not m:
             continue
-        cid = e.get("IORegistryEntryID", -1 - i)
+        raw_cid = e.get("IORegistryEntryID")
+        cid = raw_cid if isinstance(raw_cid, int) and not isinstance(raw_cid, bool) else -1 - i
         usage = e.get("AppUsage")
         if isinstance(usage, list):
-            elapsed = sum(int(u.get("accumulatedGPUTime", 0))
-                          for u in usage if isinstance(u, dict))
+            elapsed = 0
+            for u in usage:
+                if not isinstance(u, dict):
+                    continue
+                ns = _gpu_ns(u.get("accumulatedGPUTime", 0))
+                if ns is None:
+                    elapsed = None
+                    break
+                elapsed += ns
         else:
-            elapsed = int(e.get("accumulatedGPUTime", 0))
+            elapsed = _gpu_ns(e.get("accumulatedGPUTime", 0))
         out[int(m[1])][cid] = elapsed
     return dict(out)
 
@@ -353,13 +373,15 @@ class FootprintPoller:
     def set_targets(self, targets: list[tuple[int, object, bool]]) -> None:
         """[(pid, identity, busy)], busiest first. Anything else, or a PID whose identity changed, is forgotten."""
         with self._lock:
+            prev_targets = self._targets
             self._targets = {pid: (ident, busy) for pid, ident, busy in targets}
             for store in (self._sizes, self._due, self._fails, self._retry):
                 for pid in list(store):
                     if pid not in self._targets:
                         del store[pid]
             for pid, (ident, _) in self._targets.items():
-                if pid in self._sizes and self._sizes[pid][0] != ident:  # reused PID
+                prev_ident = self._sizes[pid][0] if pid in self._sizes else (prev_targets[pid][0] if pid in prev_targets else ident)
+                if prev_ident != ident:  # reused PID
                     for store in (self._sizes, self._due, self._fails, self._retry):
                         store.pop(pid, None)
         self._wake.set()
@@ -567,10 +589,13 @@ class MacCounters:
                 self._names.pop(pid, None)
             else:
                 prev_times = prev[1]
-            if ident is not None:
+            malformed = any(ns is None for ns in times.values())
+            if ident is not None and malformed:
+                self._unknown_identity.add(pid)  # no baseline: the next valid sample starts a new one
+            elif ident is not None:
                 current[pid] = (ident, times)
                 self._unknown_identity.discard(pid)
-            pct = None if ident is None or was_unknown else 0.0
+            pct = None if ident is None or was_unknown or malformed else 0.0
             if pct is not None and elapsed and elapsed > 0:
                 # A client that appeared since the last sample did all of its work in this interval.
                 busy_ns = sum(max(ns - prev_times.get(cid, 0), 0) for cid, ns in times.items())
@@ -673,7 +698,10 @@ def memory_maps(pid: int, max_regions: int = 200_000) -> list[MappedFile]:
             files[path] = files.get(path, 0) + info.pages_resident * page
         if info.size == 0:
             break
-        addr = info.address + info.size
+        next_addr = info.address + info.size
+        if next_addr >= (1 << 64) or next_addr <= addr:
+            break
+        addr = next_addr
     if n == 0:
         raise PermissionError(f"cannot read the address space of pid {pid}")
     return [MappedFile(p, rss) for p, rss in files.items()]
