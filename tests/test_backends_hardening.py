@@ -32,7 +32,7 @@ class BackendsHardeningTests(unittest.TestCase):
             {"IOUserClientCreator": "pid 10, app", "accumulatedGPUTime": None},
             {"IOUserClientCreator": "pid 10, app", "IORegistryEntryID": [], "AppUsage": [{"accumulatedGPUTime": "bad"}]},
         ])
-        self.assertIn(10, out)
+        self.assertEqual(out, {10: {-2: None, -3: None}})
 
     def test_macos_footprint_poller_clears_retry_on_unmeasured_pid_reuse(self):
         poller = FootprintPoller()

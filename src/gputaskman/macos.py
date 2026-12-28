@@ -189,10 +189,20 @@ def parse_accelerator(entries: list | None, parents: dict[int, dict] | None = No
     return None
 
 
-def parse_clients(entries: list | None) -> dict[int, dict[int, int]]:
+def _gpu_ns(raw) -> int | None:
+    """A valid accumulated GPU time, or None when it is malformed (unknown, not 0)."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if isinstance(raw, float) and not math.isfinite(raw):
+        return None
+    return int(raw) if raw >= 0 else None
+
+
+def parse_clients(entries: list | None) -> dict[int, dict[int, int | None]]:
     """{pid: {client id: accumulated GPU ns}}. Rates are taken per client: a closed client takes its
-    accumulated time with it, so per-process sums would drop and hide real work."""
-    out: dict[int, dict[int, int]] = defaultdict(dict)
+    accumulated time with it, so per-process sums would drop and hide real work. A malformed time is
+    None, so that process's GPU activity is unknown for the sample."""
+    out: dict[int, dict[int, int | None]] = defaultdict(dict)
     for i, e in enumerate(entries or []):
         if not isinstance(e, dict):
             continue
@@ -207,12 +217,13 @@ def parse_clients(entries: list | None) -> dict[int, dict[int, int]]:
             for u in usage:
                 if not isinstance(u, dict):
                     continue
-                raw_t = u.get("accumulatedGPUTime", 0)
-                if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool):
-                    elapsed += int(raw_t)
+                ns = _gpu_ns(u.get("accumulatedGPUTime", 0))
+                if ns is None:
+                    elapsed = None
+                    break
+                elapsed += ns
         else:
-            raw_t = e.get("accumulatedGPUTime", 0)
-            elapsed = int(raw_t) if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool) else 0
+            elapsed = _gpu_ns(e.get("accumulatedGPUTime", 0))
         out[int(m[1])][cid] = elapsed
     return dict(out)
 
@@ -576,10 +587,13 @@ class MacCounters:
                 self._names.pop(pid, None)
             else:
                 prev_times = prev[1]
-            if ident is not None:
+            malformed = any(ns is None for ns in times.values())
+            if ident is not None and malformed:
+                self._unknown_identity.add(pid)  # no baseline: the next valid sample starts a new one
+            elif ident is not None:
                 current[pid] = (ident, times)
                 self._unknown_identity.discard(pid)
-            pct = None if ident is None or was_unknown else 0.0
+            pct = None if ident is None or was_unknown or malformed else 0.0
             if pct is not None and elapsed and elapsed > 0:
                 # A client that appeared since the last sample did all of its work in this interval.
                 busy_ns = sum(max(ns - prev_times.get(cid, 0), 0) for cid, ns in times.items())
