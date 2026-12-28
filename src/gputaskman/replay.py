@@ -423,8 +423,12 @@ _NORMAL_COLUMNS = ("PID", "Process", "Kind", "VRAM", "Shared", "Paged", "GPU%", 
 _COMPARISON_COLUMNS = ("Process", "PID", "Match", "Baseline VRAM", "Current VRAM", "Change")
 
 
+_COLLECTION_NOTES = ("counter_status", "memory_note", "host_status", "process_status", "wsl_split")
+
+
 def describe_comparison(recording: Recording, playback: Playback, baseline: int, result: dict | None,
-                        *, notice: str = "", error: str = "") -> str:
+                        *, notice: str = "", error: str = "", before: dict | None = None,
+                        current: dict | None = None) -> str:
     lines = [
         "GPU Session Replay: Comparison",
         f"Baseline: {baseline + 1:,}   Recorded: {_taken_text(recording.taken[baseline])}",
@@ -444,7 +448,14 @@ def describe_comparison(recording: Recording, playback: Playback, baseline: int,
                          f"{diff._signed(value['delta'])}")
         if result.get("adapter_note"):
             lines.append("Warning: " + _plain(result["adapter_note"]))
-        if result.get("memory_note"):
+        if before is not None and current is not None:
+            for label, snapshot in ((f"Baseline {baseline + 1:,}", before),
+                                    (f"Current {playback.index + 1:,}", current)):
+                for key in _COLLECTION_NOTES:
+                    value = snapshot.get(key)
+                    if isinstance(value, str) and value:
+                        lines.append(f"{label}: {_plain(value)}")
+        elif result.get("memory_note"):
             lines.append(_plain(result["memory_note"]))
     lines.extend(["", *_SHORTCUTS])
     return "\n".join(lines)
@@ -590,7 +601,8 @@ class ReplayApp(App):
             snapshot = self.recording.snapshot(self.playback.index)
             result = self.baseline.compare(current=snapshot)
             rows = comparison_rows(result)
-            text = describe_comparison(self.recording, self.playback, baseline, result, notice=self._notice)
+            text = describe_comparison(self.recording, self.playback, baseline, result, notice=self._notice,
+                                       before=self.baseline._baseline, current=snapshot)
         except (OSError, ValueError, RecursionError) as error:
             rows = []
             text = describe_comparison(self.recording, self.playback, baseline, None, notice=self._notice,
@@ -1169,7 +1181,7 @@ def _notes(snapshot: dict) -> list[str]:
         if text and text not in seen:
             seen.add(text)
             notes.append(text)
-    for key in ("counter_status", "memory_note", "host_status", "process_status", "wsl_split"):
+    for key in _COLLECTION_NOTES:
         value = snapshot.get(key)
         if isinstance(value, str) and value:
             notes.append(value)

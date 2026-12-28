@@ -907,6 +907,40 @@ class ComparisonUiTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause()
                     assert_visible(app)
 
+    async def test_comparison_shows_recorded_collection_reasons_for_both_frames(self):
+        keys = ("counter_status", "memory_note", "host_status", "process_status", "wsl_split")
+        before = snap(2.0, processes=[], **{key: f"[bold]baseline {key}[/bold]" for key in keys})
+        after = snap(3.0, processes=[], **{key: f"[red]current {key}[/red]\x1b" for key in keys})
+        before["processes"] = [proc(1, "worker", 5 * GiB)]
+        complete = snap(4.0, processes=[proc(1, "worker", 5 * GiB)],
+                        counter_status=None, memory_note=None, host_status="",
+                        process_status=["invalid"], wsl_split={"invalid": True})
+        app = self.app([before, after, complete])
+        async with app.run_test(size=(120, 60)) as pilot:
+            await pilot.pause()
+            await self.press(pilot, "b", "right", "d")
+            text = self.text(app)
+            for key in keys:
+                self.assertIn(f"Baseline 1: [bold]baseline {key}[/bold]", text)
+                self.assertIn(f"Current 2: [red]current {key}[/red]", text)
+            self.assertNotIn("\x1b", text)
+            self.assertEqual(self.rows(app), [["worker", "1", "gone", "5.00 GB", "not listed", "N/A"]])
+
+            await self.press(pilot, "b", "right")
+            text = self.text(app)
+            for key in keys:
+                self.assertIn(f"Baseline 2: [red]current {key}[/red]", text)
+                self.assertNotIn(f"baseline {key}", text)
+                self.assertNotIn(f"Current 3: [red]current {key}[/red]", text)
+            self.assertNotIn("invalid", text)
+            self.assertEqual(self.rows(app), [["worker", "1", "new", "not listed", "5.00 GB", "N/A"]])
+
+            await self.press(pilot, "b")
+            text = self.text(app)
+            self.assertNotIn("Baseline 3:", text)
+            self.assertNotIn("Current 3:", text)
+            self.assertNotIn("[red]", text)
+
     async def test_pin_peak_compare_step_repin_and_clear(self):
         app = self.app()
         async with app.run_test(size=(120, 45)) as pilot:
