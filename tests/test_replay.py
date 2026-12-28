@@ -474,6 +474,165 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(names, ["python.exe", "ollama.exe"])
 
 
+class BaselineComparisonTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "spike.jsonl")
+
+    def frame(self, taken, device, steady, worker, **extra) -> dict:
+        return snap(float(taken), vram_used=device * GiB, attributed=(steady + worker) * GiB,
+                    processes=[proc(1, "steady", steady * GiB, started_at=1.0),
+                               proc(2, "worker", worker * GiB, started_at=1.0)], **extra)
+
+    def open(self, frames=None):
+        from gputaskman import replay
+
+        if frames is None:
+            frames = [self.frame(2, 11, 9, 1), self.frame(3, 15, 9, 5), self.frame(4, 12, 9, 2)]
+        write(self.path, frames)
+        recording = load_recording(self.path)
+        self.addCleanup(recording.close)
+        playback = Playback(recording.count, recording.taken, timed=recording.timed, clock=Clock())
+        return recording, playback, replay.BaselineComparison(recording, playback)
+
+    def test_peak_and_following_frames_compare_with_the_pinned_baseline(self):
+        from gputaskman import diff
+
+        recording, playback, baseline = self.open()
+        self.assertIsNone(baseline.compare())
+        baseline.pin()
+        peak = peak_memory_index(recording.frames, playback.index)
+        self.assertEqual(peak, 1)
+        playback.pause_at(peak)
+        first, second, third = [recording.snapshot(i) for i in range(3)]
+        self.assertEqual([s["vram_used"] for s in (first, second, third)], [11 * GiB, 15 * GiB, 12 * GiB])
+
+        with patch("gputaskman.replay.diff.diff", wraps=diff.diff) as compare:
+            result = baseline.compare()
+            compare.assert_called_once_with(first, second)
+        self.assertEqual(result["device"]["vram_used"],
+                         {"before": 11 * GiB, "after": 15 * GiB, "delta": 4 * GiB})
+        self.assertEqual(result["device"]["unattributed"], {"before": GiB, "after": GiB, "delta": 0})
+        self.assertEqual([(p["name"], p["measured"]["vram_bytes"]) for p in result["processes"]], [
+            ("worker", {"before": GiB, "after": 5 * GiB, "delta": 4 * GiB}),
+            ("steady", {"before": 9 * GiB, "after": 9 * GiB, "delta": 0}),
+        ])
+
+        playback.step(1)
+        result = baseline.compare()
+        self.assertEqual(baseline.index, 0)
+        self.assertEqual(result["device"]["vram_used"]["delta"], GiB)
+        self.assertEqual([p["measured"]["vram_bytes"]["delta"] for p in result["processes"]], [GiB, 0])
+
+        playback.step(-1)
+        playback.step(-1)
+        self.assertEqual([p["measured"]["vram_bytes"]["delta"] for p in baseline.compare()["processes"]], [0, 0])
+        self.assertEqual([recording.snapshot(i) for i in range(3)], [first, second, third])
+
+    def test_repinning_a_later_frame_keeps_current_minus_baseline_direction(self):
+        _, playback, baseline = self.open()
+        playback.last()
+        baseline.pin()
+        playback.first()
+        result = baseline.compare()
+        self.assertEqual(result["device"]["vram_used"]["delta"], -GiB)
+        self.assertEqual({p["name"]: p["measured"]["vram_bytes"]["delta"] for p in result["processes"]},
+                         {"steady": 0, "worker": -GiB})
+
+    def test_largest_absolute_measured_changes_come_first_and_unknown_readings_stay_unknown(self):
+        before = snap(1.0, processes=[
+            proc(1, "shrinking", 10 * GiB),
+            proc(2, "inferred", None, vram_attributed=False, vram_inferred_bytes=GiB),
+            proc(3, "small-growth", 0),
+            proc(4, "large-growth", GiB),
+            proc(5, "gone", 8 * GiB),
+        ])
+        after = snap(2.0, vram_used=None, processes=[
+            proc(1, "shrinking", 2 * GiB),
+            proc(2, "inferred", None, vram_attributed=False, vram_inferred_bytes=12 * GiB),
+            proc(3, "small-growth", GiB),
+            proc(4, "large-growth", 5 * GiB),
+            proc(6, "new", 9 * GiB),
+        ])
+        _, playback, baseline = self.open([before, after])
+        baseline.pin()
+        playback.step(1)
+        result = baseline.compare()
+        self.assertIsNone(result["device"]["vram_used"]["delta"])
+        processes = result["processes"]
+        self.assertEqual([(p["name"], p["measured"]["vram_bytes"]["delta"]) for p in processes[:3]],
+                         [("shrinking", -8 * GiB), ("large-growth", 4 * GiB), ("small-growth", GiB)])
+        self.assertEqual({p["name"]: (p["match"], p["measured"]["vram_bytes"]["delta"]) for p in processes[3:]},
+                         {"inferred": ("pid", None), "gone": ("gone", None), "new": ("new", None)})
+        inferred = next(p for p in processes if p["name"] == "inferred")
+        self.assertEqual(inferred["inferred"]["vram_inferred_bytes"]["delta"], 11 * GiB)
+
+    def test_large_decrease_ranks_first_and_equal_changes_keep_diff_order(self):
+        from gputaskman import diff
+
+        before = snap(1.0, processes=[
+            proc(1, "steady", 3 * GiB),
+            proc(2, "growth", GiB),
+            proc(3, "decrease", 5 * GiB),
+            proc(4, "large-decrease", 9 * GiB),
+            proc(5, "zero", 0),
+        ])
+        after = snap(2.0, processes=[
+            proc(6, "new", 12 * GiB),
+            proc(5, "zero", 0),
+            proc(4, "large-decrease", 2 * GiB),
+            proc(3, "decrease", GiB),
+            proc(2, "growth", 5 * GiB),
+            proc(1, "steady", 3 * GiB),
+        ])
+        _, playback, baseline = self.open([before, after])
+        baseline.pin()
+        playback.step(1)
+        result = baseline.compare()
+        expected = [("large-decrease", -7 * GiB), ("decrease", -4 * GiB), ("growth", 4 * GiB),
+                    ("zero", 0), ("steady", 0), ("new", None)]
+        self.assertEqual([(p["name"], p["measured"]["vram_bytes"]["delta"]) for p in result["processes"]], expected)
+        original = {p["name"]: p for p in diff.diff(before, after)["processes"]}
+        self.assertEqual({p["name"]: p for p in result["processes"]}, original)
+        self.assertEqual(baseline.compare(), result)
+
+    def test_comparison_requires_a_process_list_like_the_diff_loader(self):
+        for side in (0, 1):
+            for value in (None, {}, "abc", 3, "missing"):
+                with self.subTest(side=side, value=value):
+                    frames = [self.frame(2, 11, 9, 1), self.frame(3, 15, 9, 5)]
+                    if value == "missing":
+                        frames[side].pop("processes")
+                    else:
+                        frames[side]["processes"] = value
+                    recording, playback, baseline = self.open()
+                    baseline.pin()
+                    playback.step(1)
+                    with patch.object(recording, "snapshot", side_effect=lambda i: frames[i]):
+                        with self.assertRaisesRegex(ValueError, f"snapshot {side + 1} is not a gputaskman --json snapshot"):
+                            baseline.compare()
+                    self.assertEqual(baseline.index, 0)
+                    self.assertEqual(baseline.compare()["processes"][0]["measured"]["vram_bytes"]["delta"], 4 * GiB)
+
+    def test_conflicting_adapter_is_refused_and_weak_match_keeps_its_warning(self):
+        conflict = self.frame(3, 15, 9, 5)
+        conflict["adapter"] = dict(conflict["adapter"], pci_address=[2, 0, 0])
+        conflict["device"] = None
+        weak = self.frame(4, 12, 9, 2, adapter=None)
+        weak["device"] = None
+        _, playback, baseline = self.open([self.frame(2, 11, 9, 1), conflict, weak])
+        baseline.pin()
+        playback.step(1)
+        with self.assertRaisesRegex(ValueError, "different adapters"):
+            baseline.compare()
+        self.assertEqual(baseline.index, 0)
+        playback.step(1)
+        result = baseline.compare()
+        self.assertEqual(result["adapter_check"], "name-only")
+        self.assertTrue(result["adapter_note"])
+
+
 class UiTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.dir = tempfile.TemporaryDirectory()

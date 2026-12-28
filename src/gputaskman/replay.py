@@ -255,6 +255,34 @@ class Playback:
             self.playing = False
 
 
+class BaselineComparison:
+    def __init__(self, recording: Recording, playback: Playback) -> None:
+        self.recording = recording
+        self.playback = playback
+        self.index: int | None = None
+
+    def pin(self) -> None:
+        self.index = self.playback.index
+
+    def compare(self, current: dict | None = None) -> dict | None:
+        if self.index is None:
+            return None
+        before = self.recording.snapshot(self.index)
+        if current is None:
+            current = before if self.index == self.playback.index else self.recording.snapshot(self.playback.index)
+        for index, snapshot in ((self.index, before), (self.playback.index, current)):
+            if not isinstance(snapshot, dict) or not isinstance(snapshot.get("processes"), list):
+                raise ValueError(f"snapshot {index + 1} is not a gputaskman --json snapshot")
+        result = diff.diff(before, current)
+        result["processes"].sort(key=_absolute_measured_change)
+        return result
+
+
+def _absolute_measured_change(process: dict) -> tuple[bool, float]:
+    delta = process["measured"]["vram_bytes"]["delta"]
+    return (True, 0) if delta is None else (False, -abs(delta))
+
+
 def load_recording(path: str) -> Recording:
     """Open a JSON Lines recording. Raise RecordingError when there is nothing to play.
 
