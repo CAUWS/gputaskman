@@ -517,6 +517,7 @@ class ReplayApp(App):
     Screen { layout: vertical; }
     #replay { height: auto; max-height: 70%; overflow-y: auto; border: round $accent; padding: 0 1; }
     #procs { height: 1fr; min-height: 4; }
+    #comparison-shortcuts { height: auto; padding: 0 1; }
     """
     BINDINGS = [
         Binding("space", "play_pause", "Play/Pause", priority=True),
@@ -551,6 +552,7 @@ class ReplayApp(App):
         yield Static(id="replay", markup=False)
         table = DataTable(id="procs", cursor_type="row", zebra_stripes=True)
         yield table
+        yield Static(_SHORTCUTS[1], id="comparison-shortcuts", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:

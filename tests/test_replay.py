@@ -874,6 +874,39 @@ class ComparisonUiTests(unittest.IsolatedAsyncioTestCase):
         await pilot.press(*keys)
         await pilot.pause()
 
+    async def test_comparison_shortcuts_are_visible_without_scrolling(self):
+        shortcut = "b: Pin baseline | d: Compare | c: Clear baseline"
+
+        def assert_visible(app):
+            screen = [strip.text for strip in app.screen._compositor.render_strips()]
+            self.assertTrue(any(shortcut in line for line in screen), "\n".join(screen))
+            self.assertEqual(app.query_one("#replay", Static).scroll_y, 0)
+
+        for size in ((80, 30), (80, 24), (60, 24), (100, 30)):
+            with self.subTest(size=size):
+                app = self.app()
+                async with app.run_test(size=size) as pilot:
+                    await pilot.pause()
+                    assert_visible(app)
+                    await self.press(pilot, "b")
+                    assert_visible(app)
+                    await self.press(pilot, "p", "d")
+                    self.assertEqual(app.playback.index, 1)
+                    self.assertEqual(self.rows(app)[0][0], "worker")
+                    self.assertEqual(self.rows(app)[0][-1], "+4.00 GB")
+                    assert_visible(app)
+                    await self.press(pilot, "right")
+                    self.assertEqual(self.rows(app)[0][-1], "+1.00 GB")
+                    await self.press(pilot, "left", "d")
+                    self.assertIn("Snapshot: 2 / 3", self.text(app))
+                    assert_visible(app)
+                    await self.press(pilot, "c")
+                    self.assertIsNone(app.baseline.index)
+                    assert_visible(app)
+                    await pilot.resize_terminal(60, 24)
+                    await pilot.pause()
+                    assert_visible(app)
+
     async def test_pin_peak_compare_step_repin_and_clear(self):
         app = self.app()
         async with app.run_test(size=(120, 45)) as pilot:
