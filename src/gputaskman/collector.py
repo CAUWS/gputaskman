@@ -22,7 +22,7 @@ from .vllm_endpoints import EndpointReading
 from . import nvml as nvml_mod
 from .nvml import Nvml, NvDevice
 from .pdh import ENGINE_UNAVAILABLE_REASON, ProcGpu
-from .procinfo import AI_KINDS, ProcDetail, ProcInspector, VllmRole, classify
+from .procinfo import AI_KINDS, ProcDetail, ProcInspector, VllmRole, classify, socket_host
 from .tcc import TccAdapter, TccCounters, _pci_identity, tcc_adapters
 from .telemetry import DeviceTelemetry
 
@@ -685,6 +685,8 @@ class Collector:
                         or set(ports) != set(row.detail.ports)):
                     ports = []
             elif role is VllmRole.NONE:
+                if not ports and (host := socket_host(row.detail.cmdline)):
+                    ports = self.inspector.unix_sockets(row.pid, row.detail.create_time, host)
                 parent_ports = self._parent_ports(row.pid)
                 parents = [self.inspector.get(pid) for pid in row.detail.parents or []]
             elif role.allows_discovery and not row.detail.vllm_ambiguous:
@@ -726,7 +728,8 @@ class Collector:
                 why = ("rejected the key from the launch arguments" if key else
                        "wants an API key, and none was found in the launch arguments (keys from LLAMA_API_KEY "
                        "or --api-key-file are not read)")
-                row.llm.notes.append(f"Local API on port {locked} {why}. Server details are skipped.")
+                where = "its Unix socket" if isinstance(locked, str) else f"port {locked}"
+                row.llm.notes.append(f"Local API on {where} {why}. Server details are skipped.")
             if not host and self.prober.locked_port(parent_ports, kind=kind, origin=parent_origin):
                 row.llm.notes.append("Parent-process API locked (401). Parent probes never send the worker's "
                                      "API key; parent server details are skipped.")
