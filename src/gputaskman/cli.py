@@ -251,6 +251,10 @@ def replay_main(argv: list[str]) -> None:
 
 
 def main() -> None:
+    # Windows gives a pipe or a file the ANSI code page, which can't hold every process name or path.
+    # Print those characters as backslash escapes instead of losing the whole report to UnicodeEncodeError.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     if len(sys.argv) > 1 and sys.argv[1] == "diff":
         return diff_main(sys.argv[2:])
     if len(sys.argv) > 1 and sys.argv[1] == "record":
