@@ -302,8 +302,12 @@ class BaselineComparison:
 
 
 def _absolute_measured_change(process: dict) -> tuple[bool, float]:
-    delta = process["measured"]["vram_bytes"]["delta"]
-    return (True, 0) if delta is None else (False, -abs(delta))
+    """Largest first. A process listed in only one frame ranks by its measured bytes there, so a server that
+    restarted under a new PID stays near the top; its change still shows N/A."""
+    vram = process["measured"]["vram_bytes"]
+    size = (vram["delta"] if vram["delta"] is not None else vram["after"] if process["match"] == "new"
+            else vram["before"] if process["match"] == "gone" else None)
+    return (True, 0) if size is None else (False, -abs(size))
 
 
 def load_recording(path: str) -> Recording:
@@ -414,7 +418,7 @@ def describe(recording: Recording, playback: Playback, snapshot: dict, *, width:
     for note in _notes(snapshot):
         lines.append(_plain(note))
     lines.append("")
-    lines.extend(_SHORTCUTS)
+    lines.append(_SHORTCUTS[0])  # the baseline keys sit in #comparison-shortcuts, always visible
     return "\n".join(lines)
 
 
@@ -461,7 +465,7 @@ def describe_comparison(recording: Recording, playback: Playback, baseline: int,
                         lines.append(f"{label}: {_plain(value)}")
         elif result.get("memory_note"):
             lines.append(_plain(result["memory_note"]))
-    lines.extend(["", *_SHORTCUTS])
+    lines.extend(["", _SHORTCUTS[0]])
     return "\n".join(lines)
 
 

@@ -561,10 +561,9 @@ class BaselineComparisonTests(unittest.TestCase):
         result = baseline.compare()
         self.assertIsNone(result["device"]["vram_used"]["delta"])
         processes = result["processes"]
-        self.assertEqual([(p["name"], p["measured"]["vram_bytes"]["delta"]) for p in processes[:3]],
-                         [("shrinking", -8 * GiB), ("large-growth", 4 * GiB), ("small-growth", GiB)])
-        self.assertEqual({p["name"]: (p["match"], p["measured"]["vram_bytes"]["delta"]) for p in processes[3:]},
-                         {"inferred": ("pid", None), "gone": ("gone", None), "new": ("new", None)})
+        self.assertEqual([(p["name"], p["match"], p["measured"]["vram_bytes"]["delta"]) for p in processes],
+                         [("new", "new", None), ("shrinking", "pid", -8 * GiB), ("gone", "gone", None),
+                          ("large-growth", "pid", 4 * GiB), ("small-growth", "pid", GiB), ("inferred", "pid", None)])
         inferred = next(p for p in processes if p["name"] == "inferred")
         self.assertEqual(inferred["inferred"]["vram_inferred_bytes"]["delta"], 11 * GiB)
 
@@ -590,8 +589,8 @@ class BaselineComparisonTests(unittest.TestCase):
         baseline.pin()
         playback.step(1)
         result = baseline.compare()
-        expected = [("large-decrease", -7 * GiB), ("decrease", -4 * GiB), ("growth", 4 * GiB),
-                    ("zero", 0), ("steady", 0), ("new", None)]
+        expected = [("new", None), ("large-decrease", -7 * GiB), ("decrease", -4 * GiB), ("growth", 4 * GiB),
+                    ("zero", 0), ("steady", 0)]
         self.assertEqual([(p["name"], p["measured"]["vram_bytes"]["delta"]) for p in result["processes"]], expected)
         original = {p["name"]: p for p in diff.diff(before, after)["processes"]}
         self.assertEqual({p["name"]: p for p in result["processes"]}, original)
@@ -879,7 +878,7 @@ class ComparisonUiTests(unittest.IsolatedAsyncioTestCase):
 
         def assert_visible(app):
             screen = [strip.text for strip in app.screen._compositor.render_strips()]
-            self.assertTrue(any(shortcut in line for line in screen), "\n".join(screen))
+            self.assertEqual(sum(shortcut in line for line in screen), 1, "\n".join(screen))
             self.assertEqual(app.query_one("#replay", Static).scroll_y, 0)
 
         for size in ((80, 30), (80, 24), (60, 24), (100, 30)):
@@ -1075,7 +1074,7 @@ class ComparisonUiTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 compare.assert_not_called()
             for shortcut in ("b: Pin baseline", "d: Compare", "c: Clear baseline"):
-                self.assertIn(shortcut, self.text(app))
+                self.assertIn(shortcut, str(app.query_one("#comparison-shortcuts", Static).content))
 
             await self.press(pilot, "r")
             self.assertEqual(app.playback.index, 0)
