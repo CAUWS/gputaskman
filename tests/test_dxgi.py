@@ -379,7 +379,8 @@ class AdapterIdentityTests(unittest.TestCase):
         self.assertIn(a.name, output.getvalue())
         self.assertIn(a.identity_status, output.getvalue())
 
-    def test_enumeration_keeps_slots_and_does_not_query_root_pci_location(self):
+    def test_enumeration_hides_root_display_and_does_not_query_its_pci_location(self):
+        # #238: a ROOT\DISPLAY adapter is a virtual display with no memory or engines of its own.
         luids = [0x142f1, 0x1295f, 0x20452]
 
         def enum(factory, index, out):
@@ -408,17 +409,21 @@ class AdapterIdentityTests(unittest.TestCase):
                 patch.object(dxgi, "_vcall", side_effect=vcall), \
                 patch.object(dxgi, "adapter_identity", side_effect=identity), \
                 patch.object(dxgi, "adapter_pci_address", return_value=(1, 0, 0)) as pci:
-            adapters = ordered_adapters(dxgi.enumerate_adapters(strict=True))
-        self.assertEqual([a.luid for a in adapters], luids)
-        self.assertEqual([a.name for a in adapters], ["NVIDIA Quadro P620", "Intel(R) UHD Graphics 630", STARDESK])
-        self.assertIsNone(select_adapter(adapters, 2).pci_address)
+            found = dxgi.enumerate_adapters(strict=True)
+        adapters = ordered_adapters(found)
+        self.assertEqual([a.luid for a in adapters], luids[:2])
+        self.assertEqual([a.name for a in adapters], ["NVIDIA Quadro P620", "Intel(R) UHD Graphics 630"])
+        self.assertTrue(found[2].software)
+        self.assertIsNone(found[2].pci_address)
         self.assertEqual([call.args[0] for call in pci.call_args_list], luids[:2])
-        output = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with patch("sys.argv", ["gputaskman", "--list-gpus"]), patch("gputaskman.cli._check_platform"), \
-                patch("gputaskman.collector.enumerate_adapters", return_value=adapters), \
-                contextlib.redirect_stdout(output):
+                patch("gputaskman.collector.enumerate_adapters", return_value=found), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             main()
-        self.assertIn(f"2: {STARDESK} (ROOT display adapter, LUID 0x0000000000020452)", output.getvalue())
+        self.assertNotIn(STARDESK, out.getvalue())
+        self.assertIn(f"Hidden (virtual display, no GPU to monitor): {STARDESK}", err.getvalue())
+        self.assertNotIn("software rendering", err.getvalue())
 
     def test_basic_render_stand_ins_are_hidden_with_a_reason(self):
         # The reporter's machine (#133): two RTX 3090s plus two Basic Render adapters without the software flag.
