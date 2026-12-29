@@ -255,6 +255,61 @@ class Playback:
             self.playing = False
 
 
+class BaselineComparison:
+    def __init__(self, recording: Recording, playback: Playback) -> None:
+        self.recording = recording
+        self.playback = playback
+        self.index: int | None = None
+        self.active = False
+        self._baseline: dict | None = None
+        self._cached_index: int | None = None
+        self._cached: dict | None = None
+
+    def pin(self) -> None:
+        self.index = self.playback.index
+        self._baseline = None
+        self._cached_index = None
+        self._cached = None
+
+    def clear(self) -> None:
+        self.index = None
+        self.active = False
+        self._baseline = None
+        self._cached_index = None
+        self._cached = None
+
+    def compare(self, current: dict | None = None) -> dict | None:
+        if self.index is None:
+            return None
+        if self._cached is not None and self._cached_index == self.playback.index:
+            return self._cached
+        try:
+            before = self._baseline if self._baseline is not None else self.recording.snapshot(self.index)
+            if current is None:
+                current = before if self.index == self.playback.index else self.recording.snapshot(self.playback.index)
+            for index, snapshot in ((self.index, before), (self.playback.index, current)):
+                if not isinstance(snapshot, dict) or not isinstance(snapshot.get("processes"), list):
+                    raise ValueError(f"snapshot {index + 1} is not a gputaskman --json snapshot")
+        except (OSError, ValueError, RecursionError):
+            self._read_failed = True
+            raise
+        self._baseline = before
+        result = diff.diff(before, current)
+        result["processes"].sort(key=_absolute_measured_change)
+        self._cached_index = self.playback.index
+        self._cached = result
+        return result
+
+
+def _absolute_measured_change(process: dict) -> tuple[bool, float]:
+    """Largest first. A process listed in only one frame ranks by its measured bytes there, so a server that
+    restarted under a new PID stays near the top; its change still shows N/A."""
+    vram = process["measured"]["vram_bytes"]
+    size = (vram["delta"] if vram["delta"] is not None else vram["after"] if process["match"] == "new"
+            else vram["before"] if process["match"] == "gone" else None)
+    return (True, 0) if size is None else (False, -abs(size))
+
+
 def load_recording(path: str) -> Recording:
     """Open a JSON Lines recording. Raise RecordingError when there is nothing to play.
 
@@ -316,7 +371,7 @@ def peak_memory_index(snapshots: list[dict], index: int) -> int | None:
 
 
 def describe(recording: Recording, playback: Playback, snapshot: dict, *, width: int = 40,
-             notice: str = "") -> str:
+             notice: str = "", baseline: int | None = None) -> str:
     """The status block for one snapshot. File strings are included as plain text."""
     lines = [
         "GPU Session Replay",
@@ -325,6 +380,8 @@ def describe(recording: Recording, playback: Playback, snapshot: dict, *, width:
         f"Snapshot: {playback.index + 1:,} / {playback.count:,}",
         f"Status: {_status(playback)}",
     ]
+    if baseline is not None:
+        lines.append(f"Baseline: {baseline + 1:,}")
     if notice:
         lines.append("Notice: " + _plain(notice))
     lines += [
@@ -361,9 +418,78 @@ def describe(recording: Recording, playback: Playback, snapshot: dict, *, width:
     for note in _notes(snapshot):
         lines.append(_plain(note))
     lines.append("")
-    lines.append("Space: Play/Pause | ←/→: Step | Home/End: Ends | p: Peak GPU memory | "
-                 "+/-: Speed | r: Restart | q: Quit")
+    lines.append(_SHORTCUTS[0])  # the baseline keys sit in #comparison-shortcuts, always visible
     return "\n".join(lines)
+
+
+_SHORTCUTS = (
+    "Space: Play/Pause | ←/→: Step | Home/End: Ends | p: Peak GPU memory | "
+    "+/-: Speed | r: Restart | q: Quit",
+    "b: Pin baseline | d: Compare | c: Clear baseline",
+)
+_NORMAL_COLUMNS = ("PID", "Process", "Kind", "VRAM", "Shared", "Paged", "GPU%", "Note")
+_COMPARISON_COLUMNS = ("Process", "PID", "Match", "Baseline VRAM", "Current VRAM", "Change")
+
+
+_COLLECTION_NOTES = ("counter_status", "memory_note", "host_status", "process_status", "wsl_split")
+
+
+def describe_comparison(recording: Recording, playback: Playback, baseline: int, result: dict | None,
+                        *, notice: str = "", error: str = "", before: dict | None = None,
+                        current: dict | None = None) -> str:
+    lines = [
+        "GPU Session Replay: Comparison",
+        f"Baseline: {baseline + 1:,}   Recorded: {_taken_text(recording.taken[baseline])}",
+        f"Current: {playback.index + 1:,}   Recorded: {_taken_text(recording.taken[playback.index])}",
+        f"Status: {_status(playback)}   Speed: {playback.speed:.1f}x",
+    ]
+    if notice:
+        lines.append("Notice: " + _plain(notice))
+    if error:
+        lines.extend(["", f"Cannot compare snapshots {baseline + 1:,} and {playback.index + 1:,}: {_plain(error)}"])
+    elif result is not None:
+        lines.extend(["", "Change = current minus baseline."])
+        for key, label in (("vram_used", "Device VRAM (measured)"),
+                           ("unattributed", "Unattributed (measured)")):
+            value = result["device"][key]
+            lines.append(f"{label}: {diff._gb(value['before'])} -> {diff._gb(value['after'])}   "
+                         f"{diff._signed(value['delta'])}")
+        if result.get("adapter_note"):
+            lines.append("Warning: " + _plain(result["adapter_note"]))
+        if before is not None and current is not None:
+            for label, snapshot in ((f"Baseline {baseline + 1:,}", before),
+                                    (f"Current {playback.index + 1:,}", current)):
+                for key in _COLLECTION_NOTES:
+                    value = snapshot.get(key)
+                    if isinstance(value, str) and value:
+                        lines.append(f"{label}: {_plain(value)}")
+        elif result.get("memory_note"):
+            lines.append(_plain(result["memory_note"]))
+    lines.extend(["", _SHORTCUTS[0]])
+    return "\n".join(lines)
+
+
+def comparison_rows(result: dict) -> list[tuple[str, str, str, str, str, str]]:
+    rows = []
+    for process in result["processes"]:
+        value = process["measured"]["vram_bytes"]
+        match = process["match"]
+        before = "not listed" if match == "new" else diff._gb(value["before"])
+        after = "not listed" if match == "gone" else diff._gb(value["after"])
+        delta = value["delta"]
+        if match in ("new", "gone"):
+            delta = None
+        elif delta is None:
+            match += "; unavailable"
+        rows.append((
+            _plain(process["name"]) or "?",
+            _plain(diff._pid(process)),
+            match,
+            before,
+            after,
+            diff._signed(delta),
+        ))
+    return rows
 
 
 def _paged(snapshot: dict, proc: dict) -> str:
@@ -410,6 +536,7 @@ class ReplayApp(App):
     Screen { layout: vertical; }
     #replay { height: auto; max-height: 70%; overflow-y: auto; border: round $accent; padding: 0 1; }
     #procs { height: 1fr; min-height: 4; }
+    #comparison-shortcuts { height: auto; padding: 0 1; }
     """
     BINDINGS = [
         Binding("space", "play_pause", "Play/Pause", priority=True),
@@ -418,6 +545,9 @@ class ReplayApp(App):
         Binding("home", "first", "First", priority=True),
         Binding("end", "last", "Last", priority=True),
         Binding("p", "peak_memory", "Peak GPU memory", priority=True),
+        Binding("b", "pin_baseline", "Pin baseline", priority=True),
+        Binding("d", "toggle_comparison", "Compare", priority=True),
+        Binding("c", "clear_baseline", "Clear baseline", priority=True),
         Binding("plus,+", "faster", "Faster", priority=True),
         Binding("minus,-", "slower", "Slower", priority=True),
         Binding("r", "restart", "Restart", priority=True),
@@ -428,6 +558,8 @@ class ReplayApp(App):
         super().__init__()
         self.recording = recording
         self.playback = Playback(recording.count, recording.taken, timed=recording.timed)
+        self.baseline = BaselineComparison(recording, self.playback)
+        self._table_columns = _NORMAL_COLUMNS
         self._timer = None
         self._armed = 0
         self._mounted = False
@@ -439,11 +571,12 @@ class ReplayApp(App):
         yield Static(id="replay", markup=False)
         table = DataTable(id="procs", cursor_type="row", zebra_stripes=True)
         yield table
+        yield Static(_SHORTCUTS[1], id="comparison-shortcuts", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
         table = self.query_one("#procs", DataTable)
-        for name in ("PID", "Process", "Kind", "VRAM", "Shared", "Paged", "GPU%", "Note"):
+        for name in _NORMAL_COLUMNS:
             table.add_column(name, key=name)
         panel = self.query_one("#replay", Static)
         panel.border_title = "GPU Session Replay"
@@ -459,33 +592,66 @@ class ReplayApp(App):
     def on_unmount(self) -> None:
         self._cancel_timer()
 
-    def refresh_view(self) -> None:
+    def refresh_view(self, *, rearm: bool = True) -> None:
         if not self.is_running or self._drawing:
             return
         self._drawing = True
         try:
-            self._refresh_view()
+            self._refresh_view(rearm=rearm)
         finally:
             self._drawing = False
 
-    def _refresh_view(self) -> None:
+    def _refresh_comparison(self, *, rearm: bool = True) -> None:
+        baseline = self.baseline.index
+        if baseline is None:
+            return
+        self.baseline._read_failed = False
+        try:
+            try:
+                snapshot = self.recording.snapshot(self.playback.index)
+            except (OSError, ValueError, RecursionError):
+                self.baseline._read_failed = True
+                raise
+            result = self.baseline.compare(current=snapshot)
+            rows = comparison_rows(result)
+            text = describe_comparison(self.recording, self.playback, baseline, result, notice=self._notice,
+                                       before=self.baseline._baseline, current=snapshot)
+        except (OSError, ValueError, RecursionError) as error:
+            if self.baseline._read_failed and rearm:
+                self.playback.playing = False
+            rows = []
+            text = describe_comparison(self.recording, self.playback, baseline, None, notice=self._notice,
+                                       error=str(error) or type(error).__name__)
+        self.query_one("#replay", Static).update(text)
+        self._fill_table(rows, columns=_COMPARISON_COLUMNS)
+
+    def _refresh_view(self, *, rearm: bool = True) -> None:
+        if self.baseline.active:
+            self._refresh_comparison(rearm=rearm)
+            if rearm:
+                self._arm()
+            return
         try:
             snapshot = self.recording.snapshot(self.playback.index)
             width = 40
             if self.size.width:
                 width = max(10, min(40, self.size.width - 4))
-            text = describe(self.recording, self.playback, snapshot, width=width, notice=self._notice)
+            text = describe(self.recording, self.playback, snapshot, width=width, notice=self._notice,
+                            baseline=self.baseline.index)
             rows = process_rows(snapshot)[0]
         except Exception as error:  # one unreadable or unrenderable snapshot must not end the replay
-            self.playback.playing = False
+            if rearm:
+                self.playback.playing = False
             self.query_one("#replay", Static).update(
                 f"Cannot show snapshot {self.playback.index + 1}: {_plain(str(error)) or type(error).__name__}")
             self._fill_table([])
-            self._arm()
+            if rearm:
+                self._arm()
             return
         self.query_one("#replay", Static).update(text)
         self._fill_table(rows)
-        self._arm()
+        if rearm:
+            self._arm()
 
     def _move(self, move) -> None:
         self._notice = ""
@@ -515,6 +681,26 @@ class ReplayApp(App):
 
     def action_restart(self) -> None:
         self._move(self.playback.restart)
+
+    def _comparison_control(self, change) -> None:
+        self._notice = ""
+        change()
+        self.refresh_view(rearm=False)
+
+    def action_pin_baseline(self) -> None:
+        self._comparison_control(self.baseline.pin)
+
+    def action_toggle_comparison(self) -> None:
+        if self.baseline.index is None:
+            self._notice = "Press b to pin a baseline first"
+            self.refresh_view(rearm=False)
+            return
+        self.baseline.active = not self.baseline.active
+        self._notice = ""
+        self.refresh_view(rearm=False)
+
+    def action_clear_baseline(self) -> None:
+        self._comparison_control(self.baseline.clear)
 
     def action_peak_memory(self) -> None:
         target = peak_memory_index(self.recording.frames, self.playback.index)
@@ -560,9 +746,15 @@ class ReplayApp(App):
         if timer is not None:
             timer.stop()
 
-    def _fill_table(self, rows: list[tuple[str, str, str, str, str, str, str]]) -> None:
+    def _fill_table(self, rows, *, columns: tuple[str, ...] = _NORMAL_COLUMNS) -> None:
         table = self.query_one("#procs", DataTable)
-        table.clear()
+        if columns != self._table_columns:
+            table.clear(columns=True)
+            for name in columns:
+                table.add_column(name, key=name)
+            self._table_columns = columns
+        else:
+            table.clear()
         for index, row in enumerate(rows):
             table.add_row(*(self._cell(value) for value in row), key=str(index))
 
@@ -1004,7 +1196,7 @@ def _notes(snapshot: dict) -> list[str]:
         if text and text not in seen:
             seen.add(text)
             notes.append(text)
-    for key in ("counter_status", "memory_note", "host_status", "process_status", "wsl_split"):
+    for key in _COLLECTION_NOTES:
         value = snapshot.get(key)
         if isinstance(value, str) and value:
             notes.append(value)
