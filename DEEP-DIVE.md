@@ -943,8 +943,10 @@ does not identify their GPU. `--gpu N` retains the existing single-device host m
 
 ### Selecting a GPU and checking sensors
 
-`--list-gpus` lists selectable non-software DXGI adapters on Windows (including root-enumerated
-display adapters), or hardware adapters on other platforms, with their vendor and adapter key.
+`--list-gpus` lists selectable non-software DXGI adapters on Windows, or hardware adapters on
+other platforms, with their vendor and adapter key. Virtual display adapters (`ROOT\DISPLAY`, see
+[device identity](#windows-device-identity-and-telemetry)) are hidden: they have no GPU memory or
+engines of their own.
 "Microsoft Basic Render Driver" (WARP, Windows' CPU rasterizer) is hidden even when Windows lists it
 without the software flag in place of a display adapter whose driver is missing or disabled; it has no
 GPU memory or engines to show. `--list-gpus` names hidden adapters on stderr. `--gpu N` selects
@@ -1040,15 +1042,20 @@ No controlled workload was launched, and the interactive UI was not visually val
 
 On Windows, each exact DXGI LUID is also resolved through `DisplayConfigGetDeviceInfo` to its
 PnP device interface, including inactive displays, then read through SetupAPI. A `ROOT\DISPLAY`
-instance uses its PnP friendly name (device description as fallback) and is labelled `ROOT display
-adapter` in `--list-gpus`, rather than inheriting the physical GPU's DXGI name or vendor label.
-It stays selectable at the same index, is not paired with PCI telemetry, and still needs matching
-LUID counters to show usage. A missing PnP name gives an explicit root-display label; a failed
-identity lookup retains the DXGI description with a reason in the list, text, TUI and JSON
-`counter_status`. JSON `adapter.device_instance_id` records the resolved instance (empty if unknown);
-`adapter.identity_status` records lookup limitations. Physical adapter names and ordering are unchanged.
-The StarDesk inactive virtual-display case is covered by mocked API regressions, **not yet validated
-with StarDesk installed**. Read-only live checks on Windows 11 build 28000, NVIDIA RTX Spark N1X,
+instance is a virtual display adapter (for example SudoMaker, Parsec, StarDesk or spacedesk, used
+for streaming, remote desktop or extra monitors). Windows renders its frames on a real GPU and hands
+them over, so the adapter has no memory, engines or processes of its own; that work already shows on
+the real GPU. Such adapters are hidden like Basic Render: they are not selectable, not shown in the
+TUI, and `--list-gpus` names them on stderr under its PnP friendly name (device description as
+fallback), rather than the physical GPU's DXGI name. Only the `ROOT\DISPLAY` instance hides an
+adapter; a name or missing counters never does, because a real GPU can also lack counters. A failed
+identity lookup keeps the adapter visible, retaining the DXGI description with a reason in the list,
+text, TUI and JSON `counter_status`. JSON `adapter.device_instance_id` records the resolved instance
+(empty if unknown); `adapter.identity_status` records lookup limitations. Physical adapter names and
+ordering are unchanged, but a GPU listed after a virtual display moves down one index (#238).
+StarDesk (#42) and SudoMaker (#238) reports both showed no Windows GPU counters for the virtual
+adapter. Hiding it is covered by mocked API regressions and **not yet validated with a virtual
+display installed**. Read-only live checks on Windows 11 build 28000, NVIDIA RTX Spark N1X,
 driver 32.0.16.2114 confirmed its physical PCI identity and unchanged display name; no display
 configuration or drivers were changed.
 

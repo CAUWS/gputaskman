@@ -312,8 +312,11 @@ def main() -> None:
                 print(f"{i}: {adapter.name} ({adapter.vendor}, LUID 0x{adapter.luid & 0xffffffffffffffff:016x})")
             if adapter.identity_status:
                 print(f"   {adapter.identity_status}")
-        if hidden := sorted({a.name for a in found if a.software}):
+        if virtual := sorted({a.name for a in found if a.root_display}):
+            print(f"Hidden (virtual display, no GPU to monitor): {', '.join(virtual)}", file=sys.stderr)
+        if hidden := sorted({a.name for a in found if a.software and not a.root_display}):
             print(f"Hidden (software rendering, no GPU to monitor): {', '.join(hidden)}", file=sys.stderr)
+        if virtual or hidden:
             if not adapters:
                 print("No hardware GPU found; check that its display driver is installed and enabled.", file=sys.stderr)
         status = tcc_discovery_status()

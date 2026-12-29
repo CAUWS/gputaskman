@@ -455,6 +455,9 @@ def enumerate_adapters(*, strict: bool = False) -> list[Adapter]:
                         software=bool(desc.Flags & 2) or _basic_render(desc),
                     )
                     _identify_adapter(found)
+                    # A ROOT\DISPLAY adapter is a virtual display (streaming, remote desktop, extra monitors):
+                    # Windows renders on a real GPU and hands it frames, so it has no memory or engines of its own.
+                    found.software = found.software or found.root_display
                     if not found.root_display:
                         found.pci_address = adapter_pci_address(luid)
                     out.append(found)
