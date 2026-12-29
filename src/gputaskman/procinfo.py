@@ -722,9 +722,21 @@ def _create_time(pid: int) -> float:
         return 0.0
 
 
-def unix_sockets(pid: int) -> list[str]:
-    """Addresses of the Unix sockets a process has open, by llama-server's rule that their names end in .sock.
-    Read from the process's own /proc entries, since it can be in a container. Linux only."""
+def socket_host(cmdline: list[str]) -> str | None:
+    """The Unix socket llama-server was told to listen on: a --host value ending in .sock."""
+    host = None
+    for i, arg in enumerate(cmdline):
+        if arg.startswith("--host="):
+            host = arg[len("--host="):]
+        elif arg == "--host" and i + 1 < len(cmdline):
+            host = cmdline[i + 1]
+    return host if host and host.endswith(".sock") else None
+
+
+def unix_sockets(pid: int, wanted: str | None = None) -> list[str]:
+    """Addresses of the Unix sockets a process has open, by llama-server's rule that their names end in .sock,
+    optionally only the one at `wanted`. Read from the process's own /proc entries, since it can be in a
+    container. Linux only."""
     if sys.platform != "linux":
         return []
     try:
@@ -732,6 +744,8 @@ def unix_sockets(pid: int) -> list[str]:
             named = re.findall(r" (\d+) (/[^\x00-\x1f\x7f-\x9f]*\.sock)$", f.read(), re.MULTILINE)
     except OSError:
         return []
+    if wanted is not None:
+        named = [(inode, path) for inode, path in named if path == wanted]
     held = set()
     for fd in glob.glob(f"/proc/{pid}/fd/*") if named else ():
         with contextlib.suppress(OSError):  # closed meanwhile
@@ -753,6 +767,7 @@ class ProcInspector:
         self._cache: dict[int, ProcDetail] = {}
         self._ports: dict[int, list[int]] = {}
         self._ports_time = 0.0
+        self._sockets: dict[tuple[int, float, str], tuple[float, list[str]]] = {}
 
     def _refresh_ports(self) -> None:
         if time.time() - self._ports_time < self.PORTS_INTERVAL:
@@ -783,6 +798,15 @@ class ProcInspector:
     def ports(self, pid: int) -> list[int]:
         self._refresh_ports()
         return self._ports.get(pid, [])
+
+    def unix_sockets(self, pid: int, create_time: float, host: str) -> list[str]:
+        """The socket named by --host, if this process holds it. The fd walk is rechecked at most every
+        PORTS_INTERVAL, like ports."""
+        key = (pid, create_time, host)
+        found = self._sockets.get(key)
+        if found is None or time.time() - found[0] >= self.PORTS_INTERVAL:
+            found = self._sockets[key] = (time.time(), unix_sockets(pid, host))
+        return found[1]
 
     def exclusive_ports(self, pid: int) -> list[int]:
         """Only probe ports with one known listener; localhost may route shared ports to another PID."""
@@ -895,6 +919,7 @@ class ProcInspector:
         for pid in list(self._cache):
             if pid not in live_pids:
                 del self._cache[pid]
+        self._sockets = {key: found for key, found in self._sockets.items() if key[0] in live_pids}
 
 
 def _memory_maps(pid: int) -> list:

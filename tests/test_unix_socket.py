@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from gputaskman.llm import UNAUTHORIZED, ServerInfo, _get, build_view, probe_server
 from gputaskman.pdh import AdapterGpu, ProcGpu
-from gputaskman.procinfo import ProcDetail, unix_sockets
+from gputaskman.procinfo import ProcDetail, ProcInspector, unix_sockets
 from gputaskman.report import to_dict, to_text
 from test_vllm import collector, listener as tcp_listener
 
@@ -73,7 +73,7 @@ class UnixSocketTests(unittest.TestCase):
 
     def test_details_reach_text_and_json_without_the_key(self):
         with listener(key="private-key") as (path, seen):
-            c, snap = self.sample(["llama-server", "--api-key", "private-key"])
+            c, snap = self.sample(["llama-server", "--host", path, "--api-key", "private-key"])
         url = f"unix:///proc/{os.getpid()}/root{path}"
         self.assertIn(f"server: llama-server {url} ctx=4096 slots=1/1", to_text(snap))
         server = to_dict(snap)["processes"][0]["llm"]["server"]
@@ -83,11 +83,33 @@ class UnixSocketTests(unittest.TestCase):
             self.assertNotIn("private-key", shown)
 
     def test_locked_server_gets_one_request_and_a_reason_is_shown(self):
-        with listener(key="private-key") as (_, seen):
-            _, snap = self.sample(["llama-server"])
+        with listener(key="private-key") as (path, seen):
+            _, snap = self.sample(["llama-server", f"--host={path}"])
         self.assertIsNone(snap.procs[0].llm.server)
         self.assertEqual(seen, [("/props", None)])
         self.assertIn("Local API on its Unix socket wants an API key", to_text(snap))
+
+    def test_only_the_socket_named_by_host_is_probed(self):
+        with listener() as (path, seen), listener("other.sock") as (_, other_seen):
+            for cmdline in (["llama-server"], ["llama-server", "--host", path.replace(".sock", "x.sock")]):
+                with self.subTest(cmdline=cmdline):
+                    _, snap = self.sample(cmdline)
+                    self.assertIsNone(snap.procs[0].llm.server)
+            self.assertEqual((seen, other_seen), ([], []))
+            _, snap = self.sample(["llama-server", "--host", path])
+        self.assertEqual(snap.procs[0].llm.server.n_ctx, 4096)
+        self.assertEqual(other_seen, [])
+
+    def test_socket_lookup_is_cached_per_process(self):
+        inspector = ProcInspector()
+        with patch("gputaskman.procinfo.unix_sockets", return_value=["unix://x.sock"]) as lookup:
+            for _ in range(3):
+                self.assertEqual(inspector.unix_sockets(7, 1.0, "/x.sock"), ["unix://x.sock"])
+            inspector.unix_sockets(7, 2.0, "/x.sock")  # a reused PID is looked up again
+            self.assertEqual(lookup.call_count, 2)
+            inspector.prune(set())
+            inspector.unix_sockets(7, 1.0, "/x.sock")
+            self.assertEqual(lookup.call_count, 3)
 
     def test_nothing_is_sent_when_another_process_answers_at_the_path(self):
         with listener() as (_, seen), \
@@ -139,10 +161,11 @@ class UnixSocketTests(unittest.TestCase):
 class PortFirstTests(unittest.TestCase):
     def test_a_port_is_used_before_a_socket(self):
         for ports, expected in (({}, "unix://x.sock"), ({10: [8080]}, 8080)):
-            detail = ProcDetail(10, "llama-server", create_time=1.0, parents=[])
+            detail = ProcDetail(10, "llama-server", cmdline=["llama-server", "--host", "/x.sock"], create_time=1.0,
+                                parents=[])
             with self.subTest(ports=ports), patch("gputaskman.collector.BACKEND", "wddm"), \
                     patch("gputaskman.procinfo._create_time", return_value=1.0), \
-                    patch("gputaskman.collector.unix_sockets", return_value=["unix://x.sock"]), \
+                    patch("gputaskman.procinfo.unix_sockets", return_value=["unix://x.sock"]), \
                     patch("gputaskman.llm.probe_server", return_value=UNAUTHORIZED) as probe:
                 collector({10: detail}, ports).sample()
                 self.assertEqual(probe.call_args_list[0].args[0], expected)
