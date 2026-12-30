@@ -70,10 +70,8 @@ KIND_STYLE = {
     "kernel": "grey50", "system": "grey50", "wsl-vm": "bold spring_green2", "external": "grey50",
 }
 SEG_STYLE = {"weights": "magenta", "kv": "dark_orange", "compute": "yellow", "runtime": "grey58", "unknown": "grey42"}
-
-
 HOST_NAME_CELLS = 28
-WEBVIEW_HINT_SOURCE = {"argument": "from the WebView2 command line", "ancestor": "from the parent chain"}
+WEBVIEW_HINT_SOURCE = {"argument": "command line", "ancestor": "parent chain"}
 
 
 def process_label(r: ProcRow) -> Text:
@@ -1124,9 +1122,11 @@ class GpuTaskManager(App):
             hdr.append(" ".join(r.detail.runtimes), style="cyan")
         out.append(hdr)
         if r.webview_host is not None:
-            out.append(Text(f"Host hint: {r.webview_host.name}? ({WEBVIEW_HINT_SOURCE[r.webview_host.source]}). "
-                            "WebView2 can share processes between apps, so this GPU memory may not be that app's alone.",
-                            style="grey62"))
+            hint = Text(f"Host hint: {r.webview_host.name}? ({WEBVIEW_HINT_SOURCE[r.webview_host.source]}). "
+                        "May also serve other apps.")
+            if not r.llm:
+                hint.append(" " + explain(r), style="grey70")
+            out.append(hint)
         if line := numa_line(s, r):
             out.append(Text(line))
             out.append(Text(numa_note(s), style="grey62"))
@@ -1245,7 +1245,8 @@ class GpuTaskManager(App):
             for n in v.notes:
                 out.append(Text("• " + n, style="bold red" if n.startswith("!") else "grey70"))
         else:
-            out.append(Text(explain(r), style="grey70"))
+            if r.webview_host is None:
+                out.append(Text(explain(r), style="grey70"))
             for m in r.detail.models:
                 kind = f", {m.kind_label}" if m.kind_label else ""
                 out.append(Text(f"file: {m.store_name or m.path}  ({gb(m.size)}, {m.evidence}{kind})", style="magenta"))

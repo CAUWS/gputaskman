@@ -24,10 +24,12 @@ MAX_PARENT_LINKS = 4
 SAME_START_SECS = 0.001
 MAX_NAME = 255
 NOT_HOSTS = frozenset({
-    "applicationframehost.exe", "backgroundtaskhost.exe", "cmd.exe", "conhost.exe", "cscript.exe", "csrss.exe",
-    "dllhost.exe", "explorer.exe", "lsass.exe", "microsoftedgeupdate.exe", "openconsole.exe", "powershell.exe",
-    "pwsh.exe", "rundll32.exe", "runtimebroker.exe", "services.exe", "sihost.exe", "smss.exe", "svchost.exe",
-    "taskhostw.exe", "userinit.exe", "windowsterminal.exe", "wininit.exe", "winlogon.exe", "wscript.exe", "wt.exe",
+    "applicationframehost.exe", "backgroundtaskhost.exe", "browser_broker.exe", "cmd.exe", "conhost.exe",
+    "credentialuibroker.exe", "cscript.exe", "csrss.exe", "ctfmon.exe", "dllhost.exe", "explorer.exe", "lsass.exe",
+    "microsoftedgeupdate.exe", "openconsole.exe", "powershell.exe", "pwsh.exe", "rundll32.exe", "runtimebroker.exe",
+    "services.exe", "sihost.exe", "smss.exe", "svchost.exe", "systemsettingsbroker.exe", "taskhostw.exe",
+    "unsecapp.exe", "userinit.exe", "useroobebroker.exe", "windowsterminal.exe", "wininit.exe", "winlogon.exe",
+    "wmiprvse.exe", "wscript.exe", "wt.exe",
 })
 
 

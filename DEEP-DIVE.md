@@ -1470,6 +1470,30 @@ those bytes out of VRAM. It is unavailable if either process memory counter uses
 Memory labels currently use `GB` / `MB` for binary units (GiB / MiB). The `Mem activity`
 reading is NVML's memory-activity percentage, **not measured bandwidth in GB/s**.
 
+### WebView2 host hints
+
+Many Windows apps show web content through WebView2, so several rows can say `msedgewebview2.exe`. When there is
+evidence for the app behind one, the live table shows `SearchHost.exe? (WebView2)` instead. The inspector keeps the
+real process name and PID and says where the hint came from:
+
+- **`command line`:** WebView2's own `--webview-exe-name=` argument names the app.
+- **`parent chain`:** without that argument, the first ancestor that is not WebView2, at most four parents up. Every
+  parent must still be running and be no newer than its child. Shells, brokers and system processes are not accepted.
+
+A row keeps its ordinary name when the evidence is missing, unreadable or contradictory.
+
+**The `?` is always there, because this is a hint and not ownership.** WebView2 can
+[share processes between apps](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-model), so the
+row's GPU memory may not belong to that app alone. The inspector shortens this to "May also serve other apps." Hints
+never change sorting, totals, `--once`, `--json` or recordings. Only native Windows rows get them; Electron and other
+embedded browsers do not.
+
+Checked on one Windows 11 25H2 laptop (build 26200, not elevated; RTX 3050 Laptop 546.30 and Intel UHD 31.0.101.1999)
+with idle Windows Search and Teams. The lookup matched psutil's parent chain for all 13 WebView2 processes, and the live
+table and inspector showed the right hosts over 24 refreshes. Both rows held 0 MB VRAM, so the default list hides them
+until you press `a`. Elevated hosts, WebView2 rows with VRAM in use, and one process with memory on two GPUs were not
+tested live.
+
 ## LLM and model support
 
 | Runtime | Current support |
@@ -1654,6 +1678,7 @@ Identification is designed to stay cheap. Unless specified, timings are from one
 | Windows TCC/MCDM discovery (NVML init, device count, one driver-model read per GPU, shutdown) | First call in 15 fresh processes on the same machine, one WDDM GPU: median 37.6 ms, 27.8-43.8 ms. About 15 ms of that is the first `nvmlInit` (it loads `nvml.dll`), which NVML readings pay anyway; the added cost is one extra init-to-shutdown cycle, median 20.7 ms (13.3-30.3 ms). Later calls are cached (about 3 µs). A TCC GPU adds PCI, name and memory reads, which are unmeasured (no TCC hardware here) | Once per process on Windows, including `--list-gpus`; never repeated while running |
 | Windows MCDM discovery and counters | GB300 plus RTX PRO 6000, Windows 11 ARM64, driver 621.21. KMT enumeration, type, PCI and close took 1.18 ms first, 0.064 ms median over 30 warm reads. PDH open, prime and close took 1.15 ms median and sampling took 4.65 ms median | KMT only when NVML finds a missing MCDM adapter, at discovery and every 5 s in the TUI. One PDH query per matched collector, sampled each refresh |
 | NVML C2C mode | Same GB300 and driver, 30 warm reads. Median 0.013 ms on Windows and 0.006 ms in WSL2 | Once per refresh for the selected NVIDIA GPU with matched telemetry on Windows or WSL2 |
+| WebView2 host hint (parent PID, start time and image name of single processes) | 0.03 ms median, 0.44 ms max per process read over 90,000 calls; 0.10-0.11 ms median, 0.62 ms max for a host two parents up; 0.34-0.37 ms median, 1.38 ms max for all 13 WebView2 processes of Windows Search and Teams, 11 of which name their host in the command line (Windows 11 build 26200, not elevated, Python 3.12.10) | Every refresh of each GPU shown, native Windows only, for `msedgewebview2.exe` rows. No read when the command line names the host; otherwise at most five processes per row, shared between that GPU's rows. psutil's parent lookup lists every process: about 6.9 ms for the same two parents |
 | Memory-map scan (DLLs + mapped files) | 1-50 ms per process | New processes, a 64 MiB / 10% memory change, or every 2 min; at most 150 ms per refresh |
 | Linux C2C detection | Without C2C (RTX 5080, R620): 0.36 ms first call, 0.004 ms median in 30 warm calls. With C2C and sysfs discovery: 1.54–4.04 ms first call, 0.37–1.17 ms warm median (1.38 ms max in 30 reads per system across GH200 9–18 sysfs nodes on R580/R620, GB200 34 nodes on R595, GB300 34 nodes on R620) | Once per native Linux NVIDIA collector |
 | Linux C2C `numa_maps` and PID check | Per-process medians of 0.48–5.90 ms with Pythia-160M split across CPU and GPU, 1.91–5.87 ms with another 8 GiB of touched CPU RAM. Max 23.95 ms across 88 reads (11 per case on GH200 R580 and R620, GB200 R595, GB300 R620). Synthetic Linux x86-64 stress test on a Threadripper PRO 7975WX with 4 KiB pages, mapping the same 128 MiB region 1,024 times. Walking the 128 GiB of mappings took 700 ms median across three reads. These shared pages do not represent a 128 GiB model. | Cached for 5 s by PID and start time across GPUs in the TUI. The TUI and recorder share the 150 ms scan budget with process inspection. Partial walks are discarded. When the first walk times out, retries back off from 5 s to 60 s. A blocking kernel read can overrun the deadline. |
@@ -1947,6 +1972,7 @@ downloads are bundled in this repository.
 | `tcc.py` | NVIDIA compute GPUs omitted by DXGI. Uses PDH for matched MCDM adapters and NVML for TCC and fallback |
 | `adl.py`, `amdsmi.py` | Optional AMD device readings |
 | `procinfo.py` | Runtime, mapped-file, and process discovery |
+| `webview.py` | Likely host app of a WebView2 process, for display only |
 | `stores.py` | Friendly names from Ollama, LM Studio, and Hugging Face model stores |
 | `gguf.py` | Model metadata, kind, and size estimates |
 | `llm.py` | Buffer logs, local server probing, and breakdowns |
