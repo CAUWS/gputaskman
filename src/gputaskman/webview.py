@@ -80,17 +80,20 @@ def host_argument(cmdline: list[str]) -> str | None:
 
 
 def resolve_webview_host(d: ProcDetail, read_link: Callable[[int], ProcessLink | None]) -> WebViewHost | None:
-    """The host hint for one process, or None. ``read_link`` is only called when the arguments were readable
-    and carry no host flag. An unknown start time gives no hint, because PID reuse could not be noticed. The
-    process name must agree with the executable, because psutil can guess an unreadable path from the arguments."""
+    """The host hint for one process, or None. The process is read again first: if its start time changed or is
+    unknown, the PID may have a new owner and there is no hint. Parents are only read when the arguments carry no
+    host flag. The process name must agree with the executable, because psutil can guess an unreadable path from
+    the arguments."""
     if not (_is_runtime(d.name) and _is_runtime(ntpath.basename(d.exe)) and d.create_time and d.cmdline):
         return None
     reported = host_argument(d.cmdline)
-    if reported is not None:
-        return WebViewHost(reported, "argument") if reported else None
+    if reported == "":
+        return None
     child = read_link(d.pid)
     if child is None or not _is_runtime(child.name) or abs(child.created - d.create_time) > SAME_START_SECS:
         return None
+    if reported:
+        return WebViewHost(reported, "argument")
     seen = {d.pid}
     for _ in range(MAX_PARENT_LINKS):
         pid = child.parent
