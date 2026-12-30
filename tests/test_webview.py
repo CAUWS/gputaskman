@@ -11,7 +11,9 @@ from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
 import psutil
+from textual.widgets import DataTable, Static
 
+from gputaskman.app import GpuTaskManager, process_label
 from gputaskman.collector import Collector
 from gputaskman.dxgi import Adapter
 from gputaskman.pdh import AdapterGpu, ProcGpu
@@ -287,6 +289,99 @@ class ProcessLinkTests(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "reads real processes on Windows")
     def test_reader_is_inert_elsewhere(self):
         self.assertIsNone(read_process_link(os.getpid()))
+
+
+def visible(widget):
+    """What the widget paints on screen, after clipping to its size."""
+    return [widget.render_line(y).text for y in range(widget.size.height)]
+
+
+class WebViewUiTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.enterContext(patch.object(GpuTaskManager, "poll"))
+        self.enterContext(patch("gputaskman.app.BACKEND", "wddm"))
+        self.app = GpuTaskManager(interval=60, host=False, system=False)
+
+    async def select(self, pilot, key):
+        table = self.app.query_one("#procs", DataTable)
+        table.move_cursor(row=table.get_row_index(key))
+        await pilot.pause()
+        self.assertEqual(self.app.selected_key, key)
+        panel = self.app.query_one("#inspector", Static)
+        return str(panel.border_title), "\n".join(getattr(part, "plain", "") for part in panel.content.renderables)
+
+    async def test_likely_hosts_are_visible_without_opening_each_command_line(self):
+        snap, _ = sample(collector(details()), links())
+        expected = {
+            "4100": ("WhatsApp.exe? (WebView2)", "Host hint: WhatsApp.exe? (from the WebView2 command line)", "412 MB"),
+            "4200": ("SearchHost.exe? (WebView2)", "Host hint: SearchHost.exe? (from the parent chain)", "154 MB"),
+            "4300": ("msedgewebview2.exe", None, "86 MB"),
+        }
+        async with self.app.run_test(size=(180, 50)) as pilot:
+            self.app.apply(snap)
+            await pilot.pause()
+            table = self.app.query_one("#procs", DataTable)
+            self.assertEqual({key: table.get_cell(key, "Process").plain for key in expected},
+                             {key: label for key, (label, _, _) in expected.items()})
+            for key, (_, hint, size) in expected.items():
+                with self.subTest(pid=key):
+                    title, text = await self.select(pilot, key)
+                    self.assertEqual(title, f"msedgewebview2.exe ({key}) - browser")
+                    self.assertIn(f"VRAM {size}", text)
+                    self.assertEqual(table.get_cell(key, "VRAM").plain, size)
+                    self.assertEqual("Host hint" in text, hint is not None)
+                    self.assertIn(hint or "", text)
+                    self.assertEqual("may not be that app's alone" in text, hint is not None)
+
+    async def test_long_or_markup_names_stay_literal_and_uncertain_on_narrow_and_wide_screens(self):
+        long, markup = "Contoso.Desktop.Notifications.Companion.exe", "[bold red]x.exe"
+        processes = {
+            4100: webview(4100, f"--webview-exe-name={long}"),
+            4200: webview(4200, f"--webview-exe-name={markup}"),
+            4300: webview(4300, "--webview-exe-name=" + "\u5fae" * 40 + ".exe"),
+        }
+        snap, _ = sample(collector(processes), {})
+        for width in (60, 120):
+            with self.subTest(width=width):
+                self.app = GpuTaskManager(interval=60, host=False, system=False)
+                async with self.app.run_test(size=(width, 50)) as pilot:
+                    self.app.apply(snap)
+                    await pilot.pause()
+                    table = self.app.query_one("#procs", DataTable)
+                    rows = visible(table)[1:4]
+                    self.assertIn("Contoso.Desktop.Notificatio\u2026? (WebView2)", rows[0])
+                    self.assertIn("[bold red]x.exe? (WebView2)", rows[1])
+                    self.assertIn("\u2026? (WebView2)", rows[2])
+                    self.assertTrue(all(len(line) <= width for line in rows))
+                    if width == 120:
+                        for size, row in zip(("412 MB", "154 MB", "86 MB"), rows):
+                            self.assertIn(size, row)
+                    _, text = await self.select(pilot, "4100")
+                    self.assertIn(f"Host hint: {long}? (from", text)
+                    _, text = await self.select(pilot, "4200")
+                    self.assertIn(f"Host hint: {markup}? (from", text)
+                    self.assertIn("Host hint: [bold red]x.exe?", "\n".join(visible(self.app.query_one("#inspector"))))
+        self.assertTrue(all(process_label(row).cell_len <= 40 for row in snap.procs))
+
+    async def test_sorting_and_redraws_use_the_real_name_and_look_nothing_up(self):
+        snap, _ = sample(collector(details()), links())
+        async with self.app.run_test(size=(120, 50)) as pilot:
+            with patch("gputaskman.collector.read_process_link", side_effect=AssertionError("lookup while drawing")), \
+                    patch("gputaskman.collector.resolve_webview_host", side_effect=AssertionError("resolved again")):
+                self.app.apply(snap)
+                await pilot.pause()
+                self.app.sort_idx = next(i for i, (name, _) in enumerate(self.app.sorts) if name == "name")
+                with patch("gputaskman.app.process_label", wraps=process_label) as labels:
+                    for _ in range(3):
+                        self.app.render_table(snap)
+                        self.app.render_inspector()
+                self.assertEqual([call.args[0].pid for call in labels.call_args_list], [4100, 4200, 4300] * 3)
+                self.app.sort_reverse = True
+                self.assertEqual([row.pid for row in self.app.visible_rows(snap)], [4300, 4200, 4100])
+                await self.select(pilot, "4200")
+                await pilot.resize_terminal(60, 40)
+                await pilot.pause()
+                self.assertEqual(self.app.selected_key, "4200")
 
 
 if __name__ == "__main__":

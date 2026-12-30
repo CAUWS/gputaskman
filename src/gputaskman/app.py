@@ -72,6 +72,19 @@ KIND_STYLE = {
 SEG_STYLE = {"weights": "magenta", "kv": "dark_orange", "compute": "yellow", "runtime": "grey58", "unknown": "grey42"}
 
 
+HOST_NAME_CELLS = 28
+WEBVIEW_HINT_SOURCE = {"argument": "from the WebView2 command line", "ancestor": "from the parent chain"}
+
+
+def process_label(r: ProcRow) -> Text:
+    """The process name, or the likely WebView2 host. Only the host name is shortened, never its "?" marker."""
+    if r.webview_host is None:
+        return Text(r.name)
+    label = Text(r.webview_host.name)
+    label.truncate(HOST_NAME_CELLS, overflow="ellipsis")
+    return label.append("?").append(" (WebView2)", style="grey62")
+
+
 def kind_label(kind: str) -> Text:
     parts = kind.split("+")
     if len(parts) > 1 and all(p in KIND_STYLE for p in parts):
@@ -1034,7 +1047,7 @@ class GpuTaskManager(App):
                                 Text("…", justify="right", style="grey62") if known and r.cpu is None else pct(r.cpu)]
             t.add_row(
                 Text(r.pid_label, justify="right", style="grey62" if r.host else ""),
-                Text(r.name),
+                process_label(r),
                 kind_label(r.kind),
                 Text(" ".join(r.detail.runtimes[:3]), style="grey70"),
                 Text(vram_label(r.gpu), justify="right", style="bold" if r.gpu.attributed else "grey62"), shared, paged,
@@ -1110,6 +1123,10 @@ class GpuTaskManager(App):
             hdr.append("   runtime ", style="grey62")
             hdr.append(" ".join(r.detail.runtimes), style="cyan")
         out.append(hdr)
+        if r.webview_host is not None:
+            out.append(Text(f"Host hint: {r.webview_host.name}? ({WEBVIEW_HINT_SOURCE[r.webview_host.source]}). "
+                            "WebView2 can share processes between apps, so this GPU memory may not be that app's alone.",
+                            style="grey62"))
         if line := numa_line(s, r):
             out.append(Text(line))
             out.append(Text(numa_note(s), style="grey62"))
