@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import itertools
 import json
 import os
 import sys
@@ -17,6 +18,7 @@ from textual.widgets import DataTable, Static
 from gputaskman.app import GpuTaskManager, process_label
 from gputaskman.collector import Collector
 from gputaskman.dxgi import Adapter
+from gputaskman.llm import redact_cmdline
 from gputaskman.pdh import AdapterGpu, ProcGpu
 from gputaskman.procinfo import ProcDetail, ProcInspector
 from gputaskman.record import make_sample, run
@@ -91,10 +93,20 @@ class HostArgumentTests(unittest.TestCase):
         flag = "--webview-exe-name=Fake.exe"
         for args in ([], ["--type=gpu-process"], [f"--user-data-dir=C:\\x {flag}"], [f"--note={flag}"],
                      ["--webview-exe-name-extra=Fake.exe"], ["--webview-exe-version=1.0"], [f" {flag}"],
-                     ["--", flag], ["--api-key", flag], ["--api_key", flag], [f"--api-key={flag}"]):
+                     ["--", flag], ["--api-key", "--", flag],
+                     ["--api-key", flag], ["--api_key", flag], [f"--api-key={flag}"]):
             with self.subTest(args=args):
                 self.assertIsNone(host_argument([RUNTIME, *args]))
         self.assertIsNone(host_argument([flag]))
+        self.assertIsNone(host_argument([]))
+
+    def test_no_masked_or_terminated_token_is_ever_a_host(self):
+        flag = "--webview-exe-name=Fake.exe"
+        for cmdline in itertools.product([RUNTIME, flag, "--api-key", "--api_key", "--api-key=x", "--"], repeat=4):
+            with self.subTest(cmdline=cmdline):
+                shown = redact_cmdline(list(cmdline))[1:]
+                before_end = shown[:cmdline.index("--", 1) - 1] if "--" in cmdline[1:] else shown
+                self.assertEqual(host_argument(list(cmdline)), "Fake.exe" if flag in before_end else None)
 
     def test_unusable_or_conflicting_values_are_rejected(self):
         for value in ("", " ", ".exe", "WhatsApp", "WhatsApp.exe ", " WhatsApp.exe", "C:\\Apps\\WhatsApp.exe",
@@ -106,6 +118,9 @@ class HostArgumentTests(unittest.TestCase):
         self.assertEqual(host_argument([RUNTIME, "--webview-exe-name=A.exe", "--webview-exe-name=B.exe"]), "")
         self.assertEqual(host_argument([RUNTIME, "--webview-exe-name=A.exe", "--webview-exe-name="]), "")
         self.assertEqual(host_argument([RUNTIME, "--webview-exe-name=A.exe", "--webview-exe-name=a.EXE"]), "A.exe")
+        for pair in (("Fu\u00df.exe", "Fuss.exe"), ("\ufb01le.exe", "file.exe"), ("\u0130.exe", "i\u0307.exe")):
+            with self.subTest(pair=pair):
+                self.assertEqual(host_argument([RUNTIME, *(f"--webview-exe-name={name}" for name in pair)]), "")
 
 
 class ResolverTests(unittest.TestCase):
@@ -122,6 +137,16 @@ class ResolverTests(unittest.TestCase):
             with self.subTest(exe=exe):
                 named = dataclasses.replace(webview(4200, flag, exe=exe), name="msedgewebview2.exe")
                 self.assertEqual(self.resolve(named, links()), (None, []))
+
+    def test_an_unknown_or_conflicting_process_name_gives_no_hint(self):
+        for name in ("?", "", "chrome.exe", "m\u017fedgewebview2.exe"):
+            with self.subTest(name=name):
+                for d in (webview(4200, "--webview-exe-name=Real.exe"), details()[4200]):
+                    self.assertEqual(self.resolve(dataclasses.replace(d, name=name), links()), (None, []))
+        self.assertEqual(self.resolve(webview(1, "--webview-exe-name=Real.exe", exe="C:\\m\u017fedgewebview2.exe")),
+                         (None, []))
+        lookalike = webview(1, "--webview-exe-name=Real.exe", exe="C:\\m\u017fedgewebview2.exe")
+        self.assertEqual(self.resolve(dataclasses.replace(lookalike, name="msedgewebview2.exe")), (None, []))
 
     def test_argument_never_needs_the_parent_chain(self):
         usable = webview(4200, "--webview-exe-name=WhatsApp.exe")
@@ -231,6 +256,50 @@ class CollectionTests(unittest.TestCase):
                 patch.object(ProcInspector, "_new", side_effect=lambda pid: webview(pid, created=200.0)):
             snap = c.sample()
         self.assertEqual([r.webview_host for r in snap.procs], [None] * 3)
+
+    def test_details_mixing_two_owners_of_a_pid_are_read_again(self):
+        owners = {100.0: "OldHost.exe", 200.0: "NewHost.exe"}
+
+        class Reused:
+            """A PID handed to another process between the executable and command-line reads of the first look."""
+            name_now, started, opened = "msedgewebview2.exe", 100.0, 0
+
+            def __init__(self, pid):
+                self.created = Reused.started
+                Reused.opened += 1
+
+            def name(self):
+                return Reused.name_now
+
+            def exe(self):
+                return RUNTIME
+
+            def cmdline(self):
+                Reused.started = 200.0
+                return [RUNTIME, f"--webview-exe-name={owners[Reused.started]}"]
+
+            def create_time(self):
+                return self.created
+
+        with patch("gputaskman.procinfo.psutil.Process", Reused):
+            inspector = ProcInspector()
+            inspector._ports_time = float("inf")
+            d = inspector.get(4100)
+            self.assertEqual((d.create_time, d.cmdline[1]), (200.0, "--webview-exe-name=NewHost.exe"))
+            Reused.started, Reused.opened = 200.0, 0
+            inspector.get(4300)
+            self.assertEqual(Reused.opened, 2)
+            Reused.name_now, Reused.opened = "chrome.exe", 0
+            inspector.get(4200)
+            self.assertEqual(Reused.opened, 1)
+
+    def test_a_process_that_exits_after_a_complete_first_read_keeps_its_details(self):
+        inspector = ProcInspector()
+        inspector._ports_time = float("inf")
+        with patch.object(ProcInspector, "_new", side_effect=lambda pid: details()[pid]) as new, \
+                patch("gputaskman.procinfo._create_time", return_value=0.0):
+            self.assertEqual(inspector.get(4100).name, "msedgewebview2.exe")
+        new.assert_called_once()
 
     def test_a_host_named_like_an_ai_runtime_changes_no_classification_or_probing(self):
         for name in ("ollama.exe", "llama-server.exe", "foundrylocald.exe", "Handy.exe"):
@@ -486,6 +555,49 @@ class WebViewUiTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(f"Host hint: {host}?" if host else "", text)
                     for old in {"WhatsApp.exe", "Notes.exe"} - {host}:
                         self.assertNotIn(old, text)
+
+    async def test_the_process_column_shrinks_when_a_long_hint_goes_away(self):
+        def frame(*args, exe=RUNTIME):
+            d = webview(4100, *args, exe=exe)
+            d.runtimes = ["D3D12", "Vulkan", "D3D11"]
+            return sample(collector({4100: d}, {4100: 412 * MiB}), {})[0]
+
+        plain, normal = frame("--type=gpu-process"), frame(exe=r"C:\Apps\normal.exe")
+        hinted = frame("--webview-exe-name=Contoso.Desktop.Notifications.exe")
+        async with self.app.run_test(size=(80, 24)) as pilot:
+            table = self.app.query_one("#procs", DataTable)
+            for snap, width in ((plain, 18), (hinted, 40), (plain, 18), (normal, 10)):
+                with self.subTest(width=width):
+                    self.app.apply(snap)
+                    self.assertEqual(table.columns["Process"].content_width, width)
+                    await pilot.pause()
+                    self.assertEqual(table.columns["Process"].content_width, width)
+                    self.assertEqual("412 MB" in visible(table)[1], width != 40)
+            self.app.action_cycle_sort()
+            await pilot.pause()
+            self.assertEqual(table.columns["Process"].content_width, 10)
+
+    async def test_shrinking_the_process_column_keeps_cursor_scroll_and_sorting(self):
+        processes = details() | {4100: webview(4100, "--webview-exe-name=Contoso.Desktop.Notifications.exe")}
+        hinted, _ = sample(collector(processes), links())
+        plain, _ = sample(collector(details() | {4100: webview(4100, "--type=gpu-process")}), links())
+        async with self.app.run_test(size=(60, 40)) as pilot:
+            self.app.apply(hinted)
+            await self.select(pilot, "4200")
+            self.app.sort_idx, self.app.sort_reverse = 1, True
+            self.app.render_table(hinted)
+            await pilot.pause()
+            table = self.app.query_one("#procs", DataTable)
+            table.scroll_to(x=20, animate=False, force=True)
+            await pilot.pause()
+            before = [str(row.value) for row in table.rows]
+            for snap, width in ((plain, 26), (hinted, 40), (plain, 26)):
+                self.app.apply(snap)
+                await pilot.pause()
+                self.assertEqual(table.columns["Process"].content_width, width)
+                self.assertEqual((table.scroll_x, self.app.selected_key), (20, "4200"))
+                self.assertEqual(table.cursor_row, table.get_row_index("4200"))
+                self.assertEqual([str(row.value) for row in table.rows], before)
 
     async def test_zero_and_unavailable_readings_and_exports_are_the_same_with_and_without_hints(self):
         c = collector(details())

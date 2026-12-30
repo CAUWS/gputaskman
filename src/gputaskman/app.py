@@ -1070,6 +1070,8 @@ class GpuTaskManager(App):
                     *([Text(str(index))] if multi else []),
                     key=f"~summary-{index}-{n}",  # no ":" so selected_pid never reads a PID from it
                 )
+        process = t.columns["Process"]
+        process.content_width = max(cell.cell_len for cell in (process.label, *t.get_column("Process")))
         if keep is not None:
             try:
                 t.move_cursor(row=t.get_row_index(keep), animate=False, scroll=False)

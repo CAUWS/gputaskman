@@ -785,13 +785,18 @@ class ProcInspector:
     def get(self, pid: int) -> ProcDetail:
         """Cheap details: name, exe, command line, listening ports. Built once per process: psutil.Process()
         enumerates every process for protected PIDs (System, csrss, dwm), ~40 ms each. Accessible processes
-        are re-checked for PID reuse each call (~0.1 ms); protected ones leave through prune()."""
+        are re-checked for PID reuse each call (~0.1 ms); protected ones leave through prune(). A new WebView2
+        process gets that check straight away, so its host hint never comes from the PID's next owner."""
         self._refresh_ports()
         d = self._cache.get(pid)
         if d is not None and d.create_time and _create_time(pid) != d.create_time:
             d = None  # PID reused (e.g. while the TUI was paused)
         if d is None:
-            d = self._cache[pid] = self._new(pid)
+            d = self._new(pid)
+            if (d.name.lower() == "msedgewebview2.exe" and d.create_time
+                    and _create_time(pid) not in (0.0, d.create_time)):
+                d = self._new(pid)
+            self._cache[pid] = d
         d.ports = self._ports.get(pid, [])
         return d
 

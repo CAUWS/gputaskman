@@ -14,6 +14,7 @@ from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
 from functools import cache
+from string import ascii_lowercase, ascii_uppercase
 from typing import Literal
 
 from .procinfo import ProcDetail, is_secret_flag
@@ -23,6 +24,7 @@ HOST_FLAG = "--webview-exe-name"
 MAX_PARENT_LINKS = 4
 SAME_START_SECS = 0.001
 MAX_NAME = 255
+ASCII_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 NOT_HOSTS = frozenset({
     "applicationframehost.exe", "backgroundtaskhost.exe", "browser_broker.exe", "cmd.exe", "conhost.exe",
     "credentialuibroker.exe", "cscript.exe", "csrss.exe", "ctfmon.exe", "dllhost.exe", "explorer.exe", "lsass.exe",
@@ -49,7 +51,7 @@ class ProcessLink:
 
 
 def _is_runtime(name: str) -> bool:
-    return name.casefold() == RUNTIME
+    return name.translate(ASCII_LOWER) == RUNTIME
 
 
 def _valid_name(name: str) -> bool:
@@ -58,14 +60,15 @@ def _valid_name(name: str) -> bool:
 
 
 def host_argument(cmdline: list[str]) -> str | None:
-    """The app WebView2 was told it runs for: None when the flag is absent, "" when it is there but unusable."""
-    values, hidden = [], False
+    """The app WebView2 was told it runs for: None when the flag is absent, "" when it is there but unusable.
+    A value the inspector would redact is never used, even when a secret flag is the first token."""
+    values, hidden = [], any(is_secret_flag(arg) for arg in cmdline[:1])
     for arg in cmdline[1:]:
+        if arg == "--":
+            break
         if hidden:
             hidden = False
             continue
-        if arg == "--":
-            break
         key, separator, value = arg.partition("=")
         if is_secret_flag(key):
             hidden = not separator
@@ -73,13 +76,14 @@ def host_argument(cmdline: list[str]) -> str | None:
             values.append(value)
     if not values:
         return None
-    return values[0] if _valid_name(values[0]) and len({v.casefold() for v in values}) == 1 else ""
+    return values[0] if _valid_name(values[0]) and len({v.translate(ASCII_LOWER) for v in values}) == 1 else ""
 
 
 def resolve_webview_host(d: ProcDetail, read_link: Callable[[int], ProcessLink | None]) -> WebViewHost | None:
     """The host hint for one process, or None. ``read_link`` is only called when the arguments were readable
-    and carry no host flag. An unknown start time gives no hint, because PID reuse could not be noticed."""
-    if not _is_runtime(ntpath.basename(d.exe)) or not d.create_time or not d.cmdline:
+    and carry no host flag. An unknown start time gives no hint, because PID reuse could not be noticed. The
+    process name must agree with the executable, because psutil can guess an unreadable path from the arguments."""
+    if not (_is_runtime(d.name) and _is_runtime(ntpath.basename(d.exe)) and d.create_time and d.cmdline):
         return None
     reported = host_argument(d.cmdline)
     if reported is not None:
