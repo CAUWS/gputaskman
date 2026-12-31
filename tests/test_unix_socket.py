@@ -90,17 +90,17 @@ class UnixSocketTests(unittest.TestCase):
         self.assertIn("Local API on its Unix socket wants an API key", to_text(snap))
 
     def test_every_socket_in_host_is_checked(self):
-        with listener("a.sock", key="other-key") as (first, first_seen), listener("b.sock") as (second, _):
-            for hosts in (f"{first},{second}", f"127.0.0.1, {second} ,{first}"):
+        with listener("a.sock", key="a-key") as (a, a_seen), listener("b.sock", key="b-key") as (b, b_seen):
+            self.sample(["llama-server", "--host", f"{a},{b}"])
+            self.assertEqual((a_seen, b_seen), ([("/props", None)], [("/props", None)]))  # both locked, both tried
+            for hosts in (f"{a},{b}", f"127.0.0.1, {b} ,{a}"):
                 with self.subTest(hosts=hosts):
-                    first_seen.clear()
-                    _, snap = self.sample(["llama-server", "--host", hosts])
-                    self.assertEqual(first_seen, [("/props", None)])  # locked, so the next one is tried
-                    self.assertTrue(snap.procs[0].llm.server.url.endswith(second))
-            first_seen.clear()
-            _, snap = self.sample(["llama-server", "--host", first, "--host", second])  # the last one wins
-        self.assertEqual(first_seen, [])
-        self.assertTrue(snap.procs[0].llm.server.url.endswith(second))
+                    _, snap = self.sample(["llama-server", "--host", hosts, "--api-key", "b-key"])
+                    self.assertTrue(snap.procs[0].llm.server.url.endswith(b))
+            a_seen.clear()
+            _, snap = self.sample(["llama-server", "--host", a, "--host", b, "--api-key", "b-key"])
+        self.assertEqual(a_seen, [])  # the last --host wins
+        self.assertTrue(snap.procs[0].llm.server.url.endswith(b))
 
     def test_without_host_the_sockets_llama_server_holds_are_checked(self):
         with listener() as (path, seen):
