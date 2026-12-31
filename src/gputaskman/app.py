@@ -70,6 +70,17 @@ KIND_STYLE = {
     "kernel": "grey50", "system": "grey50", "wsl-vm": "bold spring_green2", "external": "grey50",
 }
 SEG_STYLE = {"weights": "magenta", "kv": "dark_orange", "compute": "yellow", "runtime": "grey58", "unknown": "grey42"}
+HOST_NAME_CELLS = 28
+WEBVIEW_HINT_SOURCE = {"argument": "command line", "ancestor": "parent chain"}
+
+
+def process_label(r: ProcRow) -> Text:
+    """The process name, or the likely WebView2 host. Only the host name is shortened, never its "?" marker."""
+    if r.webview_host is None:
+        return Text(r.name)
+    label = Text(r.webview_host.name)
+    label.truncate(HOST_NAME_CELLS, overflow="ellipsis")
+    return label.append("?").append(" (WebView2)", style="grey62")
 
 
 def kind_label(kind: str) -> Text:
@@ -1036,7 +1047,7 @@ class GpuTaskManager(App):
                                 Text("…", justify="right", style="grey62") if known and r.cpu is None else pct(r.cpu)]
             t.add_row(
                 Text(r.pid_label, justify="right", style="grey62" if r.host else ""),
-                Text(r.name),
+                process_label(r),
                 kind_label(r.kind),
                 Text(" ".join(r.detail.runtimes[:3]), style="grey70"),
                 Text(vram_label(r.gpu), justify="right", style="bold" if r.gpu.attributed else "grey62"), shared, paged,
@@ -1061,6 +1072,9 @@ class GpuTaskManager(App):
                     *([Text(str(index))] if multi else []),
                     key=f"~summary-{index}-{n}",  # no ":" so selected_pid never reads a PID from it
                 )
+        process = t.columns["Process"]
+        process.content_width = max(process.content_width if saved_scroll_x else 0,
+                                    *(cell.cell_len for cell in (process.label, *t.get_column("Process"))))
         if keep is not None:
             try:
                 t.move_cursor(row=t.get_row_index(keep), animate=False, scroll=False)
@@ -1117,6 +1131,12 @@ class GpuTaskManager(App):
             hdr.append("   runtime ", style="grey62")
             hdr.append(" ".join(r.detail.runtimes), style="cyan")
         out.append(hdr)
+        if r.webview_host is not None:
+            hint = Text(f"Host hint: {r.webview_host.name}? ({WEBVIEW_HINT_SOURCE[r.webview_host.source]}). "
+                        "May also serve other apps.")
+            if not r.llm:
+                hint.append(" " + explain(r), style="grey70")
+            out.append(hint)
         if line := numa_line(s, r):
             out.append(Text(line))
             out.append(Text(numa_note(s), style="grey62"))
@@ -1235,7 +1255,8 @@ class GpuTaskManager(App):
             for n in v.notes:
                 out.append(Text("• " + n, style="bold red" if n.startswith("!") else "grey70"))
         else:
-            out.append(Text(explain(r), style="grey70"))
+            if r.webview_host is None:
+                out.append(Text(explain(r), style="grey70"))
             for m in r.detail.models:
                 kind = f", {m.kind_label}" if m.kind_label else ""
                 out.append(Text(f"file: {m.store_name or m.path}  ({gb(m.size)}, {m.evidence}{kind})", style="magenta"))
