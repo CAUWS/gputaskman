@@ -316,7 +316,7 @@ class GpuTaskManager(App):
     #charts { height: auto; }
     #chart-note { height: auto; color: $text-muted; }
     #procs { height: 1fr; min-height: 4; }
-    #inspector { height: auto; max-height: 30%; overflow-y: auto; border: round $secondary; padding: 0 1; }
+    #inspector-scroll { height: auto; max-height: 30%; overflow-y: auto; border: round $secondary; padding: 0 1; }
     """
     BINDINGS = [
         Binding("q", "quit", "Quit"),
@@ -380,6 +380,7 @@ class GpuTaskManager(App):
         self.sorts = self._visible_sorts()
         self._histories: dict[int, dict[str, deque]] = {}
         self._row_snapshots: dict[str, Snapshot] = {}
+        self._inspected_key: str | None = None
         self.selected_key: str | None = None  # ProcRow.key: Linux and Windows host PIDs can collide
         self.sort_idx = 0
         self.sort_reverse = False
@@ -426,7 +427,8 @@ class GpuTaskManager(App):
                 yield Static(id="chart-note")
         table = DataTable(id="procs", cursor_type="row", zebra_stripes=True)
         yield table
-        yield Static("", id="inspector")
+        with VerticalScroll(id="inspector-scroll"):
+            yield Static("", id="inspector")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -1079,14 +1081,19 @@ class GpuTaskManager(App):
             return
         s = self._row_snapshots.get(self.selected_key, self.snap)
         r = next((x for x in s.procs if x.key == self.selected_key), None) if s else None
+        scroll = self.query_one("#inspector-scroll", VerticalScroll)
+        if self._inspected_key != self.selected_key:
+            self._inspected_key = self.selected_key
+            scroll.scroll_home(animate=False)
         if r is None:
+            scroll.border_title = ""
             panel.update(Text("Select a process (↑/↓) to see what's inside its GPU memory.  Press ? to learn what's knowable.", style="grey62"))
             return
         where = {"windows": "Windows PID ", "outside": "host PID ", "nvml": "host PID "}.get(r.origin, "") if r.host else ""
         title = f"{r.name} ({where}{r.pid}) - {r.kind}"
         if r.gpu_index is not None:
             title += " - GPU unknown" if s.backend == "wsl" and not r.host else f" - GPU {r.gpu_index}"
-        panel.border_title = escape(title)
+        scroll.border_title = escape(title)
         out: list = []
         e = r.gpu.engines
         wddm = has_wddm_counters(s, r)
@@ -1243,7 +1250,7 @@ class GpuTaskManager(App):
         if r.detail.ports:
             out.append(Text("listening: " + ", ".join(map(str, r.detail.ports[:8])), style="grey50"))
         if r.detail.cmdline:
-            out.append(Text(" ".join(redact_cmdline(r.detail.cmdline))[:400], style="grey42", overflow="ellipsis"))
+            out.append(Text(" ".join(redact_cmdline(r.detail.cmdline)), style="grey42", overflow="fold"))
         elif r.detail.access_denied:
             out.append(Text("(protected process - run elevated for runtime/file details)", style="grey42"))
         panel.update(Group(*out))
