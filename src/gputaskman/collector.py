@@ -22,7 +22,7 @@ from .vllm_endpoints import EndpointReading
 from . import nvml as nvml_mod
 from .nvml import Nvml, NvDevice
 from .pdh import ENGINE_UNAVAILABLE_REASON, ProcGpu
-from .procinfo import AI_KINDS, ProcDetail, ProcInspector, VllmRole, classify, socket_host
+from .procinfo import AI_KINDS, ProcDetail, ProcInspector, VllmRole, classify, socket_hosts
 from .tcc import TccAdapter, TccCounters, _pci_identity, tcc_adapters
 from .telemetry import DeviceTelemetry
 
@@ -685,8 +685,11 @@ class Collector:
                         or set(ports) != set(row.detail.ports)):
                     ports = []
             elif role is VllmRole.NONE:
-                if not ports and (host := socket_host(row.detail.cmdline)):
-                    ports = self.inspector.unix_sockets(row.pid, row.detail.create_time, host)
+                if not ports:
+                    hosts = socket_hosts(row.detail.cmdline)
+                    # Without --host, llama-server can still get a socket from LLAMA_ARG_HOST, which is not read.
+                    if hosts or (hosts is None and row.detail.name == "llama-server"):
+                        ports = self.inspector.unix_sockets(row.pid, row.detail.create_time, hosts)
                 parent_ports = self._parent_ports(row.pid)
                 parents = [self.inspector.get(pid) for pid in row.detail.parents or []]
             elif role.allows_discovery and not row.detail.vllm_ambiguous:
