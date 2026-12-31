@@ -455,6 +455,15 @@ class DeviceSelectionTests(unittest.TestCase):
         self.assertEqual(classify(teams, {"decode": 3}), "AI+video")
         self.assertEqual(classify(ProcDetail(2, "player.exe"), {"decode": 3}), "video")
 
+    def test_the_jan_app_is_not_every_name_that_starts_with_jan(self):
+        jan = ("jan", "Jan.exe", "Jan-Desktop", "Jan-Desktop-nightly.exe", "jan-llama-worker.exe",
+               "Jan Helper (GPU)", "Jan_0.8.8_amd64.AppImage")
+        others = ("janitor.exe", "Janus.exe", "janus", "JandiApp.exe")
+        for names, kind in ((jan, "LLM"), (others, "app")):
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(classify(ProcDetail(1, name), {}), kind)
+
     def test_hip_runtime_is_compute_evidence(self):
         self.assertEqual(classify(ProcDetail(1, "worker.exe", runtimes=["HIP"]), {}), "compute")
         for dll in ("amdhip64.dll", "amdhip64_6.dll"):

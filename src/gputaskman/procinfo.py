@@ -78,7 +78,10 @@ def _skip_path(path: str) -> bool:
     if path.startswith(_SPECIAL_PREFIXES) or path.endswith(" (deleted)"):
         return True
     return sys.platform == "darwin" and (path.startswith(_MAC_SKIP_PREFIXES) or any(p in path for p in _MAC_SKIP_PARTS))
-LLM_NAMES = ("llama-", "llama.", "ollama", "lm studio", "lmstudio", "llmster", "koboldcpp", "jan", "gpt4all", "llamafile")
+LLM_NAMES = ("llama-", "llama.", "ollama", "lm studio", "lmstudio", "llmster", "koboldcpp", "gpt4all", "llamafile")
+# "jan" also begins other names (janitor, Janus), so no letter or digit may follow it. The Jan app's own
+# processes still match: Jan, Jan-Desktop, jan-llama-worker, "Jan Helper (GPU)".
+_JAN_NAME = re.compile(r"jan(?![^\W_])")
 # GGUF file kind -> process kind, in display priority order
 MODEL_KINDS = {"LLM": "LLM", "decision model": "decision", "embedding model": "embedding",
                "reranker": "embedding", "speech model": "speech"}
@@ -946,7 +949,7 @@ def classify(d: ProcDetail, engines: dict[str, float]) -> str:
             return k
     if any(m.has_model_evidence and m.kind_hint == "decision model" for m in d.models):
         return "decision?"
-    if d.vllm_role is not VllmRole.NONE or "llama.cpp" in d.runtimes or n.startswith(LLM_NAMES):
+    if d.vllm_role is not VllmRole.NONE or "llama.cpp" in d.runtimes or n.startswith(LLM_NAMES) or _JAN_NAME.match(n):
         return "LLM"
     if d.foundry_local:
         return "AI"
