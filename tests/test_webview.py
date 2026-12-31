@@ -484,7 +484,8 @@ class WebViewUiTests(unittest.IsolatedAsyncioTestCase):
         await pilot.pause()
         self.assertEqual(self.app.selected_key, key)
         panel = self.app.query_one("#inspector", Static)
-        return str(panel.border_title), "\n".join(getattr(part, "plain", "") for part in panel.content.renderables)
+        title = self.app.query_one("#inspector-scroll").border_title
+        return str(title), "\n".join(getattr(part, "plain", "") for part in panel.content.renderables)
 
     async def test_likely_hosts_are_visible_without_opening_each_command_line(self):
         snap, _ = sample(collector(details()), links())
