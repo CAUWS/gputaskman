@@ -455,6 +455,15 @@ class DeviceSelectionTests(unittest.TestCase):
         self.assertEqual(classify(teams, {"decode": 3}), "AI+video")
         self.assertEqual(classify(ProcDetail(2, "player.exe"), {"decode": 3}), "video")
 
+    def test_the_jan_app_is_not_every_name_that_starts_with_jan(self):
+        jan = ("jan", "Jan.exe", "Jan-Desktop", "Jan-Desktop-nightly.exe", "jan-llama-worker.exe",
+               "Jan Helper (GPU)", "Jan_0.8.8_amd64.AppImage")
+        others = ("janitor.exe", "Janus.exe", "janus", "JandiApp.exe")
+        for names, kind in ((jan, "LLM"), (others, "app")):
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(classify(ProcDetail(1, name), {}), kind)
+
     def test_hip_runtime_is_compute_evidence(self):
         self.assertEqual(classify(ProcDetail(1, "worker.exe", runtimes=["HIP"]), {}), "compute")
         for dll in ("amdhip64.dll", "amdhip64_6.dll"):
@@ -3376,6 +3385,30 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
         Console(file=output, width=widget.content_size.width, color_system=None).print(widget.content)
         return output.getvalue()
 
+    async def test_inspector_wraps_long_redacted_command_lines(self):
+        snap = snapshot()
+        row = snap.procs[0]
+        row.detail.cmdline += ["x" * 520, "--api-key-file=hidden-path", "--port", "59871"]
+        with patch.object(GpuTaskManager, "poll"):
+            app = GpuTaskManager()
+            app.selected_key = row.key
+            async with app.run_test(size=(80, 32)) as pilot:
+                app.apply(snap)
+                await pilot.pause()
+                panel = app.query_one("#inspector", Static)
+                command = panel.content.renderables[-1]
+                self.assertEqual(command.plain, "server.exe --api-key *** " + "x" * 520
+                                 + " --api-key-file=*** --port 59871")
+                inspector = app.query_one("#inspector-scroll")
+                inspector.scroll_end(animate=False)
+                await pilot.pause()
+                screenshot = "".join(ET.fromstring(app.export_screenshot()).itertext())
+                self.assertIn("59871", screenshot)
+                self.assertGreater(inspector.scroll_y, 0)
+                await pilot.press("down")
+                await pilot.pause()
+                self.assertEqual(inspector.scroll_y, 0)
+
     async def test_llama_server_gauges_label_runtime_pool_in_inspector(self):
         snap = snapshot()
         row = snap.procs[0]
@@ -3917,7 +3950,7 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
                 app.selected_key = "1:10"
                 app.render_inspector()
                 self.assertEqual(app.selected_pid, 10)
-                self.assertIn("GPU 1", str(app.query_one("#inspector").border_title))
+                self.assertIn("GPU 1", str(app.query_one("#inspector-scroll").border_title))
                 app.apply_all([first, second])
                 await pilot.pause()
                 self.assertEqual(app.selected_key, "1:10")
@@ -3989,7 +4022,7 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(table.get_cell("0:10", "VRAM").plain, "n/a")
                 app.selected_key = "0:10"
                 app.render_inspector()
-                self.assertIn("GPU unknown", str(app.query_one("#inspector").border_title))
+                self.assertIn("GPU unknown", str(app.query_one("#inspector-scroll").border_title))
 
     async def test_chart_layout_reflows_while_paused_and_keeps_processes_visible(self):
         with patch.object(GpuTaskManager, "poll"):
@@ -4017,7 +4050,7 @@ class UiTests(unittest.IsolatedAsyncioTestCase):
                         footer = app.query_one(Footer)
                         self.assertGreaterEqual(processes.region.height, 4)
                         self.assertLessEqual(processes.region.bottom, footer.region.y)
-                        self.assertLessEqual(app.query_one("#inspector").region.bottom, footer.region.y)
+                        self.assertLessEqual(app.query_one("#inspector-scroll").region.bottom, footer.region.y)
                         self.assertLessEqual(footer.region.bottom, height)
                         for name in app.CHARTS:
                             self.assertIn(name, self.chart_text(app))
